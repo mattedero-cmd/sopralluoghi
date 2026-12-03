@@ -179,13 +179,29 @@ export const ESPOSIZIONI: { valore: Esposizione; nome: string }[] = [
   { valore: 'H', nome: 'Orizzontale (lucernario)' }
 ];
 
+/** la sigla sulla bussola della foto (all'italiana: O = Ovest) */
+export const SIGLA_ESPOSIZIONE: Record<Esposizione, string> = {
+  N: 'N',
+  NE: 'NE',
+  E: 'E',
+  SE: 'SE',
+  S: 'S',
+  SW: 'SO',
+  W: 'O',
+  NW: 'NO',
+  H: 'Orizz.'
+};
+
 export interface Sezione {
   id: ID;
   nome: string;
   /** etichetta breve per la nomenclatura (es. P1), come per cartelle/progetto */
   etichetta?: string;
   ordine: number;
-  /** esposizione dei vetri di questa sezione (pellicole solari); assente = non detta */
+  /**
+   * LEGACY (1.108.0): l'esposizione detta per sezione. Dalla 1.109.0 si dice foto per foto; qui
+   * resta solo per le foto che non ne hanno una.
+   */
   esposizione?: Esposizione;
 }
 
@@ -351,8 +367,8 @@ export interface Foto {
   /** Sezione del progetto a cui appartiene la foto (es. Piano 1); assente = nessuna */
   sezioneId?: ID;
   /**
-   * Esposizione dei vetri di QUESTA foto, quando è diversa da quella della sua sezione (o la foto
-   * non ha sezione). Assente = quella della sezione.
+   * ESPOSIZIONE dei vetri di questa foto (pellicole solari): da che parte guardano. Si sceglie con
+   * la bussola sulla miniatura o dalle note della foto. Assente = non detta.
    */
   esposizione?: Esposizione;
   /**
