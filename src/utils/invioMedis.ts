@@ -22,7 +22,10 @@ import {
 } from './documentoNesting';
 import type { InvioMedis } from '../cloud/medis';
 
-type FotoPerInvio = Pick<Foto, 'id' | 'sezioneId' | 'esposizione' | 'geotag' | 'scala' | 'piano' | 'piani'> & {
+type FotoPerInvio = Pick<
+  Foto,
+  'id' | 'sezioneId' | 'esposizione' | 'esposizioneGradi' | 'geotag' | 'scala' | 'piano' | 'piani'
+> & {
   ePianta?: boolean;
 };
 
@@ -72,6 +75,8 @@ export function vetriDaFoto(
         nome: nomeVetro(a, vetri.length + 1),
         sezione: sez?.nome ?? null,
         esposizione,
+        // i gradi valgono solo se sono della foto (misurati lì), non della sezione
+        esposizioneGradi: f.esposizione && f.esposizioneGradi != null ? f.esposizioneGradi : null,
         larghezzaMm: Math.round(ing.larghezza),
         altezzaMm: Math.round(ing.altezza),
         quantita: 1,

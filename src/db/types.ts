@@ -372,6 +372,11 @@ export interface Foto {
    */
   esposizione?: Esposizione;
   /**
+   * I GRADI esatti dell'esposizione (0 = Nord, 90 = Est, in senso orario, nord geografico), quando è
+   * stata misurata con la bussola del telefono. Assente = scelta a mano fra gli 8 settori.
+   */
+  esposizioneGradi?: number;
+  /**
    * Etichetta della foto per la nomenclatura (es. "A"): se assente si usa la
    * lettera automatica ricavata dall'ordine. Due foto con la stessa etichetta
    * nello stesso progetto CONDIVIDONO la sequenza numerica delle forme.

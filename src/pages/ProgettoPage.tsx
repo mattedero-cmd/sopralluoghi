@@ -36,6 +36,7 @@ import { nuovoId } from '../utils/id';
 import { ESPOSIZIONI, SIGLA_ESPOSIZIONE, type Sezione } from '../db/types';
 import { leggiCollegamento, mandaAMedis } from '../cloud/medis';
 import { costruisciInvio } from '../utils/invioMedis';
+import { BussolaTelefono } from '../components/BussolaTelefono';
 import type { OpzioniReport } from '../pdf/report';
 import { SelettoreCliente } from './ClientiPage';
 import { SelettoreCartella } from './Archivio';
@@ -203,6 +204,8 @@ export function ProgettoPage({ id }: { id: string }) {
   /** sezione in creazione/modifica: {} = nuova, una Sezione = modifica */
   const [sezioneInModifica, setSezioneInModifica] = useState<Sezione | 'nuova' | null>(null);
   const [invioMedis, setInvioMedis] = useState(false);
+  /** foto di cui si misura l'esposizione con la bussola del telefono */
+  const [bussolaFoto, setBussolaFoto] = useState<Foto | null>(null);
   /**
    * TRASLOCHI FRA PROGETTI. Si scelgono in due tempi: prima il progetto
    * d'arrivo, poi — se ne ha — la sezione dove posare le foto.
@@ -946,12 +949,21 @@ export function ProgettoPage({ id }: { id: string }) {
       pos: { x: e.clientX, y: e.clientY },
       titolo: 'Da che parte guardano i vetri?',
       voci: [
+        { testo: '🧭 Misura con la bussola del telefono…', onClick: () => setBussolaFoto(f) },
+        // a mano fra gli 8 settori: i gradi esatti di una misura precedente non valgono più
         ...ESPOSIZIONI.map((x) => ({
           testo: (f.esposizione === x.valore ? '✓ ' : '') + x.nome,
-          onClick: () => void aggiornaFoto(f.id, { esposizione: x.valore })
+          onClick: () =>
+            void aggiornaFoto(f.id, { esposizione: x.valore, esposizioneGradi: undefined })
         })),
         ...(f.esposizione
-          ? [{ testo: 'Non detta', onClick: () => void aggiornaFoto(f.id, { esposizione: undefined }) }]
+          ? [
+              {
+                testo: 'Non detta',
+                onClick: () =>
+                  void aggiornaFoto(f.id, { esposizione: undefined, esposizioneGradi: undefined })
+              }
+            ]
           : [])
       ]
     });
@@ -1001,6 +1013,7 @@ export function ProgettoPage({ id }: { id: string }) {
               onClick={(e) => apriMenuEsposizione(f, e)}
             >
               🧭 {f.esposizione ? SIGLA_ESPOSIZIONE[f.esposizione] : '?'}
+              {f.esposizioneGradi != null ? ` ${f.esposizioneGradi}°` : ''}
             </span>
           )}
         </button>
@@ -1454,6 +1467,7 @@ export function ProgettoPage({ id }: { id: string }) {
       {nomenclaturaAperta && (
         <Nomenclatura progetto={progetto} onChiudi={() => setNomenclaturaAperta(false)} />
       )}
+      {bussolaFoto && <BussolaTelefono foto={bussolaFoto} onChiudi={() => setBussolaFoto(null)} />}
       {sezioneInModifica && (
         <FormSezione
           sezione={sezioneInModifica === 'nuova' ? null : sezioneInModifica}
