@@ -10,6 +10,19 @@ in cui la copia in cache è stata generata.
 > hash dei file nel precache: basta pubblicare una build nuova e il pulsante
 > «Aggiorna all'ultima versione» fa il resto.
 
+## 1.108.0 — Manda a Medis: vetri, esposizioni e nesting al progetto pellicole
+
+- Nuova voce in Impostazioni, «Collegamento con Medis»: si incollano l'indirizzo e la chiave
+  che Medis genera in «Pellicole solari» → «Collegamento con l'app Sopralluoghi». Restano solo
+  su questo dispositivo: non vanno nei backup su file né su Supabase.
+- Ogni sezione ha la sua **esposizione** (Nord, Sud-Ovest… o orizzontale per i lucernari), e
+  una foto che guarda da un'altra parte la può cambiare dalle sue note.
+- Con il collegamento, nel sopralluogo compare **«Manda a Medis»**: manda le misure REALI dei
+  vetri (le forme chiuse quotate, senza abbondanze: servono a verificare il vetro), con sezione
+  ed esposizione, il punto dalle foto e il nesting del piano di taglio più recente (larghezza
+  della bobina, metri lineari consumati, resa, pezzi che non stanno nella bobina). Medis crea il
+  progetto al primo invio e lo aggiorna ai successivi, senza toccare le scelte fatte là.
+
 ## 1.107.0 — Foto della porta nel rilievo, in un foglio A4
 
 - Il rilievo di una porta nuova comincia dalle foto: porta chiusa dal lato

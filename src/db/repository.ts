@@ -6,6 +6,7 @@ import {
   type Cartella,
   type Cliente,
   type DisegnoSvg,
+  type Esposizione,
   type Foto,
   type ID,
   type Impostazioni,
@@ -206,7 +207,7 @@ export async function creaSezione(progettoId: ID, nome: string, etichetta?: stri
 export async function aggiornaSezione(
   progettoId: ID,
   sezioneId: ID,
-  dati: { nome?: string; etichetta?: string }
+  dati: { nome?: string; etichetta?: string; esposizione?: Esposizione | null }
 ): Promise<void> {
   const p = await db.progetti.get(progettoId);
   if (!p) return;
@@ -215,7 +216,9 @@ export async function aggiornaSezione(
       ? {
           ...s,
           nome: dati.nome !== undefined ? dati.nome.trim() || s.nome : s.nome,
-          etichetta: dati.etichetta !== undefined ? dati.etichetta.trim() || undefined : s.etichetta
+          etichetta: dati.etichetta !== undefined ? dati.etichetta.trim() || undefined : s.etichetta,
+          esposizione:
+            dati.esposizione !== undefined ? dati.esposizione ?? undefined : s.esposizione
         }
       : s
   );
