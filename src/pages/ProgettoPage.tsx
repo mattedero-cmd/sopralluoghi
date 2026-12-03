@@ -13,6 +13,7 @@ import type {
 import {
   aggiungiFoto,
   aggiornaProgetto,
+  aggiornaFoto,
   aggiornaSezione,
   assegnaFotoSezione,
   creaPianta,
@@ -32,7 +33,7 @@ import {
   spostaSezioneInProgetto
 } from '../db/repository';
 import { nuovoId } from '../utils/id';
-import { ESPOSIZIONI, type Esposizione, type Sezione } from '../db/types';
+import { ESPOSIZIONI, SIGLA_ESPOSIZIONE, type Sezione } from '../db/types';
 import { leggiCollegamento, mandaAMedis } from '../cloud/medis';
 import { costruisciInvio } from '../utils/invioMedis';
 import type { OpzioniReport } from '../pdf/report';
@@ -937,6 +938,25 @@ export function ProgettoPage({ id }: { id: string }) {
     </div>
   );
 
+  /** l'esposizione si dice foto per foto (scelta di Matteo, dicembre 2026): un tocco sulla bussola */
+  const conMedis = !!leggiCollegamento();
+  const apriMenuEsposizione = (f: Foto, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setMenu({
+      pos: { x: e.clientX, y: e.clientY },
+      titolo: 'Da che parte guardano i vetri?',
+      voci: [
+        ...ESPOSIZIONI.map((x) => ({
+          testo: (f.esposizione === x.valore ? '✓ ' : '') + x.nome,
+          onClick: () => void aggiornaFoto(f.id, { esposizione: x.valore })
+        })),
+        ...(f.esposizione
+          ? [{ testo: 'Non detta', onClick: () => void aggiornaFoto(f.id, { esposizione: undefined }) }]
+          : [])
+      ]
+    });
+  };
+
   const grigliaFoto = (lista: Foto[]) => (
     <div className="griglia-foto">
       {lista.map((f) => (
@@ -961,6 +981,28 @@ export function ProgettoPage({ id }: { id: string }) {
             ⋮
           </span>
           {f.didascalia && <span className="didascalia">{f.didascalia}</span>}
+          {conMedis && (
+            <span
+              role="button"
+              data-esposizione={f.esposizione ?? ''}
+              aria-label="Esposizione dei vetri della foto"
+              title="Da che parte guardano i vetri di questa foto"
+              style={{
+                position: 'absolute',
+                top: 6,
+                left: 6,
+                padding: '3px 8px',
+                borderRadius: 999,
+                fontSize: 13,
+                fontWeight: 600,
+                color: '#fff',
+                background: f.esposizione ? 'rgba(0,0,0,0.6)' : 'rgba(200,60,40,0.85)'
+              }}
+              onClick={(e) => apriMenuEsposizione(f, e)}
+            >
+              🧭 {f.esposizione ? SIGLA_ESPOSIZIONE[f.esposizione] : '?'}
+            </span>
+          )}
         </button>
       ))}
     </div>
@@ -1416,12 +1458,9 @@ export function ProgettoPage({ id }: { id: string }) {
         <FormSezione
           sezione={sezioneInModifica === 'nuova' ? null : sezioneInModifica}
           onChiudi={() => setSezioneInModifica(null)}
-          onSalva={async (nome, etichetta, esposizione) => {
-            const id =
-              sezioneInModifica === 'nuova'
-                ? (await creaSezione(progetto.id, nome, etichetta)).id
-                : sezioneInModifica.id;
-            await aggiornaSezione(progetto.id, id, { nome, etichetta, esposizione });
+          onSalva={async (nome, etichetta) => {
+            if (sezioneInModifica === 'nuova') await creaSezione(progetto.id, nome, etichetta);
+            else await aggiornaSezione(progetto.id, sezioneInModifica.id, { nome, etichetta });
           }}
         />
       )}
@@ -1569,11 +1608,10 @@ function FormSezione({
 }: {
   sezione: Sezione | null;
   onChiudi: () => void;
-  onSalva: (nome: string, etichetta: string, esposizione: Esposizione | null) => Promise<void>;
+  onSalva: (nome: string, etichetta: string) => Promise<void>;
 }) {
   const [nome, setNome] = useState(sezione?.nome ?? '');
   const [etichetta, setEtichetta] = useState(sezione?.etichetta ?? '');
-  const [esposizione, setEsposizione] = useState<Esposizione | ''>(sezione?.esposizione ?? '');
   return (
     <Modale titolo={sezione ? 'Modifica sezione' : 'Nuova sezione'} onChiudi={onChiudi} centro>
       <div className="campo">
@@ -1594,24 +1632,6 @@ function FormSezione({
           .1 la numerazione dei duplicati di questa sezione.
         </p>
       </div>
-      <div className="campo">
-        <label>Esposizione dei vetri (pellicole solari)</label>
-        <select
-          value={esposizione}
-          onChange={(e) => setEsposizione(e.target.value as Esposizione | '')}
-        >
-          <option value="">Non detta</option>
-          {ESPOSIZIONI.map((x) => (
-            <option key={x.valore} value={x.valore}>
-              {x.nome}
-            </option>
-          ))}
-        </select>
-        <p className="aiuto" style={{ marginTop: 4 }}>
-          Da che parte guardano i vetri di questa sezione: la usa Medis per il sole sulle vetrate.
-          Una foto diversa dalle altre si cambia dalla foto.
-        </p>
-      </div>
       <div className="riga-pulsanti">
         <button className="btn" onClick={onChiudi}>
           Annulla
@@ -1620,7 +1640,7 @@ function FormSezione({
           className="btn primario"
           disabled={!nome.trim()}
           onClick={async () => {
-            await onSalva(nome, etichetta, esposizione || null);
+            await onSalva(nome, etichetta);
             onChiudi();
           }}
         >

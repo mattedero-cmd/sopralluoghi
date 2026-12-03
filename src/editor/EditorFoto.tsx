@@ -10318,7 +10318,7 @@ function SchedaNoteFoto({
           value={esposizione}
           onChange={(e) => setEsposizione(e.target.value as Esposizione | '')}
         >
-          <option value="">Come la sua sezione</option>
+          <option value="">Non detta</option>
           {ESPOSIZIONI.map((x) => (
             <option key={x.valore} value={x.valore}>
               {x.nome}

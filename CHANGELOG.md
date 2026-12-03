@@ -10,6 +10,16 @@ in cui la copia in cache è stata generata.
 > hash dei file nel precache: basta pubblicare una build nuova e il pulsante
 > «Aggiorna all'ultima versione» fa il resto.
 
+## 1.109.0 — L'esposizione si dice foto per foto
+
+- Sopra ogni foto del sopralluogo c'è una bussola 🧭: un tocco e si sceglie da che parte
+  guardano i vetri (Nord, Sud-Ovest… o orizzontale per i lucernari). Finché non è detta è rossa
+  con il punto di domanda. Si cambia anche dalle note della foto.
+- La bussola compare solo con il collegamento a Medis impostato: nei lavori senza pellicole
+  solari non c'è.
+- L'esposizione non si chiede più nella sezione. Le sezioni che ce l'avevano dalla 1.108.0 la
+  passano ancora alle loro foto senza esposizione.
+
 ## 1.108.0 — Manda a Medis: vetri, esposizioni e nesting al progetto pellicole
 
 - Nuova voce in Impostazioni, «Collegamento con Medis»: si incollano l'indirizzo e la chiave
