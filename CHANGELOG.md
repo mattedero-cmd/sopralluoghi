@@ -10,6 +10,19 @@ in cui la copia in cache è stata generata.
 > hash dei file nel precache: basta pubblicare una build nuova e il pulsante
 > «Aggiorna all'ultima versione» fa il resto.
 
+## 1.110.0 — L'esposizione misurata con la bussola del telefono
+
+- Nel menu della bussola 🧭 di ogni foto c'è «Misura con la bussola del telefono»: si tiene il
+  telefono in piano con la parte alta verso l'esterno dell'edificio (da dentro si punta fuori
+  attraverso il vetro, da fuori si dà la schiena al vetro), «Leggi la direzione» e in due
+  secondi esce la direzione esatta in gradi con il suo settore (es. Sud-Ovest, 212°).
+- Le letture si mediano sul cerchio e si corregge la declinazione magnetica del Trentino (circa
+  4°). Se la bussola è disturbata (telai in alluminio, travi) lo dice e chiede di rifare; se il
+  telefono non è in piano avvisa; «Gira di 180°» se si è puntato dalla parte sbagliata.
+- Sull'iPhone la prima volta chiede il permesso ai sensori di movimento.
+- Gli 8 settori a mano restano nello stesso menu. La bussola della foto mostra anche i gradi
+  quando sono stati misurati, e «Manda a Medis» li manda.
+
 ## 1.109.0 — L'esposizione si dice foto per foto
 
 - Sopra ogni foto del sopralluogo c'è una bussola 🧭: un tocco e si sceglie da che parte

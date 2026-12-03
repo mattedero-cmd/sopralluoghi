@@ -62,6 +62,8 @@ export interface InvioMedis {
     nome: string;
     sezione: string | null;
     esposizione: Esposizione | null;
+    /** gradi esatti dalla bussola del telefono (0 = Nord, orario), se misurati */
+    esposizioneGradi: number | null;
     larghezzaMm: number;
     altezzaMm: number;
     quantita: number;

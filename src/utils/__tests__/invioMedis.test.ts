@@ -65,7 +65,7 @@ describe('senza abbondanze', () => {
 describe('i vetri del sopralluogo', () => {
   const foto = [
     { id: 'a', sezioneId: 's1', geotag: { lat: 46, lng: 11.1 }, ...SCALA },
-    { id: 'b', sezioneId: 's1', esposizione: 'W' as const, geotag: { lat: 46.02, lng: 11.3 }, ...SCALA },
+    { id: 'b', sezioneId: 's1', esposizione: 'W' as const, esposizioneGradi: 262, geotag: { lat: 46.02, lng: 11.3 }, ...SCALA },
     { id: 'c', sezioneId: 's2', geotag: null, ...SCALA },
     { id: 'd', ePianta: true, geotag: null, ...SCALA }
   ];
@@ -92,6 +92,7 @@ describe('i vetri del sopralluogo', () => {
       ['Retro', null]
     ]);
     expect(vetri[2].forma).toBe('cerchio');
+    expect(vetri.map((v) => v.esposizioneGradi)).toEqual([null, 262, null]);
   });
 
   it('il punto è la media dei geotag', () => {
