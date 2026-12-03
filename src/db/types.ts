@@ -161,12 +161,32 @@ export interface Cartella {
  * dentro lo stesso progetto. La sua `etichetta` (es. P1) entra nella
  * nomenclatura come una cartella e fa RIPARTIRE la numerazione dei duplicati.
  */
+/**
+ * Da che parte guardano i vetri di una sezione (per le pellicole a controllo solare): serve a Medis
+ * per calcolare il sole sulle vetrate. H = vetro orizzontale (lucernario).
+ */
+export type Esposizione = 'S' | 'SE' | 'E' | 'NE' | 'N' | 'NW' | 'W' | 'SW' | 'H';
+
+export const ESPOSIZIONI: { valore: Esposizione; nome: string }[] = [
+  { valore: 'N', nome: 'Nord' },
+  { valore: 'NE', nome: 'Nord-Est' },
+  { valore: 'E', nome: 'Est' },
+  { valore: 'SE', nome: 'Sud-Est' },
+  { valore: 'S', nome: 'Sud' },
+  { valore: 'SW', nome: 'Sud-Ovest' },
+  { valore: 'W', nome: 'Ovest' },
+  { valore: 'NW', nome: 'Nord-Ovest' },
+  { valore: 'H', nome: 'Orizzontale (lucernario)' }
+];
+
 export interface Sezione {
   id: ID;
   nome: string;
   /** etichetta breve per la nomenclatura (es. P1), come per cartelle/progetto */
   etichetta?: string;
   ordine: number;
+  /** esposizione dei vetri di questa sezione (pellicole solari); assente = non detta */
+  esposizione?: Esposizione;
 }
 
 export interface Progetto {
@@ -330,6 +350,11 @@ export interface Foto {
   ordine: number;
   /** Sezione del progetto a cui appartiene la foto (es. Piano 1); assente = nessuna */
   sezioneId?: ID;
+  /**
+   * Esposizione dei vetri di QUESTA foto, quando è diversa da quella della sua sezione (o la foto
+   * non ha sezione). Assente = quella della sezione.
+   */
+  esposizione?: Esposizione;
   /**
    * Etichetta della foto per la nomenclatura (es. "A"): se assente si usa la
    * lettera automatica ricavata dall'ordine. Due foto con la stessa etichetta

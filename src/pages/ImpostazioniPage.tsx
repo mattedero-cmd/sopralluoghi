@@ -11,6 +11,7 @@ import {
 import { disegnaMirino } from '../editor/mirino';
 import { nomeRegime } from '../fiscale/calcolo';
 import { accediCloud, disconnettiCloud } from '../cloud/supabaseBackup';
+import { leggiCollegamento, salvaCollegamento } from '../cloud/medis';
 import { sincronizza } from '../cloud/sincronizzazione';
 import { formattaDataOra } from '../utils/format';
 import {
@@ -283,6 +284,9 @@ export function ImpostazioniPage() {
 
         <h2>Backup cloud (Supabase)</h2>
         <SezioneCloud imp={imp} aggiorna={aggiorna} ricaricaImpostazioni={() => void leggiImpostazioni().then(setImp)} />
+
+        <h2>Collegamento con Medis</h2>
+        <SezioneMedis />
 
         <h2>Spazio di archiviazione</h2>
         {storage ? (
@@ -787,5 +791,75 @@ function AnteprimaMirino({ mirino }: { mirino: Mirino }) {
         }}
       />
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Collegamento con Medis: indirizzo e chiave copiati da Medis («Pellicole solari» → «Collegamento
+// con l'app Sopralluoghi»). Restano solo su questo dispositivo, fuori dai backup.
+// ---------------------------------------------------------------------------
+
+function SezioneMedis() {
+  const iniziale = leggiCollegamento();
+  const [indirizzo, setIndirizzo] = useState(iniziale?.indirizzo ?? '');
+  const [chiave, setChiave] = useState('');
+  const [attivo, setAttivo] = useState(!!iniziale);
+  const salva = () => {
+    try {
+      salvaCollegamento({ indirizzo, chiave });
+      setAttivo(true);
+      setChiave('');
+      mostraToast('successo', 'Collegamento con Medis salvato.');
+    } catch (e) {
+      mostraToast('errore', e instanceof Error ? e.message : 'Collegamento non salvato.');
+    }
+  };
+  return (
+    <>
+      <p style={{ color: 'var(--testo-2)', marginBottom: 8 }}>
+        Con il collegamento, nel sopralluogo compare «Manda a Medis»: manda le misure dei vetri
+        con la loro esposizione e il nesting al progetto pellicole di Medis. Indirizzo e chiave si
+        copiano da Medis, in «Pellicole solari» → «Collegamento con l’app Sopralluoghi». Restano
+        solo su questo dispositivo, fuori dai backup.
+      </p>
+      <p style={{ marginBottom: 8 }}>{attivo ? '✅ Collegamento attivo.' : 'Nessun collegamento.'}</p>
+      <div className="campo">
+        <label>Indirizzo di Medis</label>
+        <input
+          value={indirizzo}
+          placeholder="https://…/api/integrazioni/sopralluoghi"
+          onChange={(e) => setIndirizzo(e.target.value)}
+          inputMode="url"
+          autoCapitalize="off"
+        />
+      </div>
+      <div className="campo">
+        <label>Chiave{attivo ? ' (per cambiarla incolla quella nuova)' : ''}</label>
+        <input
+          value={chiave}
+          placeholder={attivo ? '•••••• salvata' : 'sop_…'}
+          onChange={(e) => setChiave(e.target.value)}
+          autoCapitalize="off"
+          autoComplete="off"
+        />
+      </div>
+      <div className="riga-pulsanti">
+        <button className="btn primario" disabled={!indirizzo.trim() || !chiave.trim()} onClick={salva}>
+          Salva il collegamento
+        </button>
+        {attivo && (
+          <button
+            className="btn"
+            onClick={() => {
+              salvaCollegamento(null);
+              setAttivo(false);
+              mostraToast('successo', 'Collegamento con Medis tolto da questo dispositivo.');
+            }}
+          >
+            Togli
+          </button>
+        )}
+      </div>
+    </>
   );
 }

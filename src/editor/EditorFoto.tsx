@@ -39,7 +39,7 @@ import {
 } from '../db/types';
 import { aggiornaFoto, aggiungiFoto, cambiaMaterialePorta, contaPorte, creaPiantaDaFoto, eliminaFoto, eliminaPorta, impostaSfondoPianta, incorporaCensureFoto, leggiImpostazioni, portePerProgetto, salvaAnnotazione, salvaAnnotazioniFoto } from '../db/repository';
 import { RilievoPorta, type ModoRilievo } from '../components/RilievoPorta';
-import type { MaterialePreset, Porta } from '../db/types';
+import { ESPOSIZIONI, type Esposizione, type MaterialePreset, type Porta } from '../db/types';
 import {
   blobOrigine,
   canvasInBlob,
@@ -10242,6 +10242,7 @@ function SchedaNoteFoto({
   const [dataScatto, setDataScatto] = useState(aInputDataOra(foto.dataScatto));
   const [lat, setLat] = useState(foto.geotag ? String(foto.geotag.lat) : '');
   const [lng, setLng] = useState(foto.geotag ? String(foto.geotag.lng) : '');
+  const [esposizione, setEsposizione] = useState<Esposizione | ''>(foto.esposizione ?? '');
   const [dettaturaAttiva, setDettaturaAttiva] = useState(false);
   const stopDettatura = useRef<(() => void) | null>(null);
 
@@ -10286,7 +10287,8 @@ function SchedaNoteFoto({
       etichetta: etichetta.trim() || undefined,
       noteDato,
       dataScatto: nuovaData ?? foto.dataScatto,
-      geotag
+      geotag,
+      esposizione: esposizione || undefined
     });
     onChiudi();
   };
@@ -10309,6 +10311,20 @@ function SchedaNoteFoto({
         <span style={{ color: 'var(--testo-2)', fontSize: 13, marginTop: 4 }}>
           Due foto con la stessa etichetta condividono la numerazione delle forme.
         </span>
+      </div>
+      <div className="campo">
+        <label>Esposizione dei vetri di questa foto (pellicole solari)</label>
+        <select
+          value={esposizione}
+          onChange={(e) => setEsposizione(e.target.value as Esposizione | '')}
+        >
+          <option value="">Come la sua sezione</option>
+          {ESPOSIZIONI.map((x) => (
+            <option key={x.valore} value={x.valore}>
+              {x.nome}
+            </option>
+          ))}
+        </select>
       </div>
       <div className="campo">
         <label>

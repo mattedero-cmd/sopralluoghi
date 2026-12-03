@@ -32,7 +32,9 @@ import {
   spostaSezioneInProgetto
 } from '../db/repository';
 import { nuovoId } from '../utils/id';
-import type { Sezione } from '../db/types';
+import { ESPOSIZIONI, type Esposizione, type Sezione } from '../db/types';
+import { leggiCollegamento, mandaAMedis } from '../cloud/medis';
+import { costruisciInvio } from '../utils/invioMedis';
 import type { OpzioniReport } from '../pdf/report';
 import { SelettoreCliente } from './ClientiPage';
 import { SelettoreCartella } from './Archivio';
@@ -199,6 +201,7 @@ export function ProgettoPage({ id }: { id: string }) {
   const contoScatti = useRef({ oscurati: 0, senzaRilevamento: 0 });
   /** sezione in creazione/modifica: {} = nuova, una Sezione = modifica */
   const [sezioneInModifica, setSezioneInModifica] = useState<Sezione | 'nuova' | null>(null);
+  const [invioMedis, setInvioMedis] = useState(false);
   /**
    * TRASLOCHI FRA PROGETTI. Si scelgono in due tempi: prima il progetto
    * d'arrivo, poi — se ne ha — la sezione dove posare le foto.
@@ -761,6 +764,43 @@ export function ProgettoPage({ id }: { id: string }) {
     }
   };
 
+  /**
+   * MANDA A MEDIS: misure reali dei vetri con l'esposizione e il nesting del piano di taglio, al
+   * progetto pellicole di Medis (utils/invioMedis.ts, cloud/medis.ts).
+   */
+  const mandaSopralluogoAMedis = async () => {
+    const c = leggiCollegamento();
+    if (!c) return;
+    setInvioMedis(true);
+    try {
+      const invio = await costruisciInvio(progetto.id);
+      if (invio.vetri.length === 0) {
+        mostraToast('info', 'Nessun vetro da mandare: quota almeno una forma chiusa sulle foto.');
+        return;
+      }
+      const mq = invio.vetri.reduce((t, v) => t + (v.larghezzaMm * v.altezzaMm) / 1e6, 0);
+      const senza = invio.vetri.filter((v) => !v.esposizione).length;
+      const ok = window.confirm(
+        `Mandare a Medis ${invio.vetri.length} vetri (${mq.toLocaleString('it-IT', { maximumFractionDigits: 2 })} m²)` +
+          (invio.materiali.length ? ` e il nesting di ${invio.materiali.length} materiali` : ', senza piano di taglio') +
+          '?' +
+          (senza ? `\n\n${senza} vetri senza esposizione: in Medis andranno corretti.` : '')
+      );
+      if (!ok) return;
+      const esito = await mandaAMedis(c, invio);
+      if (!esito.ok) {
+        mostraToast('errore', esito.errore);
+        return;
+      }
+      mostraToast('successo', esito.creato ? 'Progetto creato in Medis.' : 'Progetto aggiornato in Medis.');
+      if (esito.link && window.confirm('Aprire il progetto in Medis?')) window.open(esito.link, '_blank', 'noopener');
+    } catch (e) {
+      mostraToast('errore', e instanceof Error ? e.message : 'Invio a Medis non riuscito.');
+    } finally {
+      setInvioMedis(false);
+    }
+  };
+
   const sezioni = [...(progetto.sezioni ?? [])].sort((a, b) => a.ordine - b.ordine);
   const idsSezioni = new Set(sezioni.map((s) => s.id));
   // le piante (tele bianche) sono elencate a parte, non tra le foto
@@ -1069,6 +1109,17 @@ export function ProgettoPage({ id }: { id: string }) {
             <Icona nome="griglia" dimensione={22} />
             <span>Piano di taglio</span>
           </button>
+          {leggiCollegamento() && (
+            <button
+              className="btn"
+              disabled={invioMedis}
+              title="Manda misure dei vetri, esposizioni e nesting al progetto pellicole di Medis"
+              onClick={() => void mandaSopralluogoAMedis()}
+            >
+              <Icona nome="condividi" dimensione={22} />
+              <span>{invioMedis ? 'Invio…' : 'Manda a Medis'}</span>
+            </button>
+          )}
           <button className="btn" onClick={() => inputSvg.current?.click()}>
             <Icona nome="disegno" dimensione={22} />
             <span>Apri SVG</span>
@@ -1365,9 +1416,12 @@ export function ProgettoPage({ id }: { id: string }) {
         <FormSezione
           sezione={sezioneInModifica === 'nuova' ? null : sezioneInModifica}
           onChiudi={() => setSezioneInModifica(null)}
-          onSalva={async (nome, etichetta) => {
-            if (sezioneInModifica === 'nuova') await creaSezione(progetto.id, nome, etichetta);
-            else await aggiornaSezione(progetto.id, sezioneInModifica.id, { nome, etichetta });
+          onSalva={async (nome, etichetta, esposizione) => {
+            const id =
+              sezioneInModifica === 'nuova'
+                ? (await creaSezione(progetto.id, nome, etichetta)).id
+                : sezioneInModifica.id;
+            await aggiornaSezione(progetto.id, id, { nome, etichetta, esposizione });
           }}
         />
       )}
@@ -1515,10 +1569,11 @@ function FormSezione({
 }: {
   sezione: Sezione | null;
   onChiudi: () => void;
-  onSalva: (nome: string, etichetta: string) => Promise<void>;
+  onSalva: (nome: string, etichetta: string, esposizione: Esposizione | null) => Promise<void>;
 }) {
   const [nome, setNome] = useState(sezione?.nome ?? '');
   const [etichetta, setEtichetta] = useState(sezione?.etichetta ?? '');
+  const [esposizione, setEsposizione] = useState<Esposizione | ''>(sezione?.esposizione ?? '');
   return (
     <Modale titolo={sezione ? 'Modifica sezione' : 'Nuova sezione'} onChiudi={onChiudi} centro>
       <div className="campo">
@@ -1539,6 +1594,24 @@ function FormSezione({
           .1 la numerazione dei duplicati di questa sezione.
         </p>
       </div>
+      <div className="campo">
+        <label>Esposizione dei vetri (pellicole solari)</label>
+        <select
+          value={esposizione}
+          onChange={(e) => setEsposizione(e.target.value as Esposizione | '')}
+        >
+          <option value="">Non detta</option>
+          {ESPOSIZIONI.map((x) => (
+            <option key={x.valore} value={x.valore}>
+              {x.nome}
+            </option>
+          ))}
+        </select>
+        <p className="aiuto" style={{ marginTop: 4 }}>
+          Da che parte guardano i vetri di questa sezione: la usa Medis per il sole sulle vetrate.
+          Una foto diversa dalle altre si cambia dalla foto.
+        </p>
+      </div>
       <div className="riga-pulsanti">
         <button className="btn" onClick={onChiudi}>
           Annulla
@@ -1547,7 +1620,7 @@ function FormSezione({
           className="btn primario"
           disabled={!nome.trim()}
           onClick={async () => {
-            await onSalva(nome, etichetta);
+            await onSalva(nome, etichetta, esposizione || null);
             onChiudi();
           }}
         >
