@@ -233,7 +233,7 @@ export function Archivio({ cartellaId }: { cartellaId: string | null }) {
         const documento = migraDocumento(l.documento);
         if (!documento) throw new Error('Il lavoro salvato non è leggibile.');
         blob = await generaPdfNesting(documento, documento.stampa ?? OPZIONI_PDF_PREDEFINITE);
-        await salvaPdfNesting(l.id, blob, __BUILD__);
+        await salvaPdfNesting(l.id, blob, __BUILD__, l.modificatoIl);
       }
       if (!blob) throw new Error('PDF non disponibile.');
       setAnteprima({ blob, titolo: l.nome });

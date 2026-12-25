@@ -3,7 +3,7 @@ import { nomeMaterialiPorta } from '../utils/porteMateriali';
 import { MaterialiPorta } from '../components/MaterialiPorta';
 import { materialiDelPreset } from '../utils/preset';
 import { naviga } from '../router';
-import { Modale, StatoApp } from '../components/comuni';
+import { ConfermaDialog, Modale, StatoApp, type RichiestaConferma } from '../components/comuni';
 import { Icona } from '../components/Icona';
 import { CampoNumero } from '../components/CampoNumero';
 import { AmbientePannelli } from '../components/AmbientePannelli';
@@ -86,6 +86,7 @@ import { mostraToast } from '../state/toast';
 import { ModaleAnteprimaPdf } from '../components/ModaleAnteprimaPdf';
 import { condividiOScarica, nomeFileSicuro } from '../utils/share';
 import { unaVolta } from '../utils/unaVolta';
+import { useRimandato, type Rimandato } from '../utils/rimandato';
 import type { OpzioniSvgTaglio } from '../utils/esportaTaglio';
 import { SCALE_TAGLIO, scalaScritta } from '../geometry/svgTaglio';
 import { OPZIONI_PDF_PREDEFINITE, type OpzioniPdfNesting } from '../pdf/opzioni';
@@ -220,6 +221,37 @@ interface Bozza {
   documento: DocumentoNesting;
   /** id del lavoro in archivio, se questo documento ne viene */
   idArchivio: string | null;
+  /**
+   * Ci sono modifiche che in archivio non sono ancora arrivate. Solo allora la
+   * bozza vale più del lavoro salvato: altrimenti, riaprendola, tornerebbe
+   * indietro quello che intanto è cambiato di là — il nome nuovo dato dal
+   * sopralluogo, le correzioni arrivate con la sincronizzazione.
+   */
+  inSospeso: boolean;
+}
+
+function scriviBozza(b: Bozza): void {
+  try {
+    localStorage.setItem(CHIAVE_BOZZA, JSON.stringify(b));
+    localStorage.removeItem(CHIAVE_VECCHIA);
+  } catch {
+    // spazio esaurito o modalità privata: si continua senza salvare
+  }
+}
+
+/**
+ * Quello che aspettava è arrivato in archivio: la bozza non ha più niente in
+ * più. Solo se è ancora LEI, però: se intanto a schermo è cambiato altro, o si
+ * è aperto un altro lavoro, la bozza parla già di quello.
+ */
+function bozzaArrivata(idArchivio: string, documento: DocumentoNesting): void {
+  try {
+    const scritta: Bozza = { documento, idArchivio, inSospeso: true };
+    if (localStorage.getItem(CHIAVE_BOZZA) === JSON.stringify(scritta))
+      scriviBozza({ ...scritta, inSospeso: false });
+  } catch {
+    // come sopra: senza la bozza si va avanti lo stesso
+  }
 }
 
 function leggiBozza(): Bozza | null {
@@ -233,7 +265,8 @@ function leggiBozza(): Bozza | null {
     if (!documento) return null;
     return {
       documento,
-      idArchivio: typeof s.idArchivio === 'string' ? s.idArchivio : null
+      idArchivio: typeof s.idArchivio === 'string' ? s.idArchivio : null,
+      inSospeso: s.inSospeso === true
     };
   } catch {
     return null;
@@ -252,7 +285,8 @@ export function NestingPage({
   dentro?: string;
 }) {
   // un lavoro nuovo dentro una cartella parte pulito, non dalla bozza
-  const iniziale = useMemo(() => (id || nuovo ? null : leggiBozza()), [id, nuovo]);
+  const bozza = useMemo(() => (nuovo ? null : leggiBozza()), [id, nuovo]);
+  const iniziale = id ? null : bozza;
   const [doc, setDoc] = useState<DocumentoNesting>(
     () => iniziale?.documento ?? (nuovo ? documentoVuoto() : documentoEsempio())
   );
@@ -291,7 +325,18 @@ export function NestingPage({
     if (!id && !iniziale?.idArchivio && dentro) return dentro;
     return undefined;
   });
-  const [caricamento, setCaricamento] = useState(!!id);
+  /** lavoro da leggere in archivio: quello dell'indirizzo, o quello della bozza */
+  const [apertura, setApertura] = useState<{ id: string | null; ripresa: boolean }>(() => ({
+    id: id ?? iniziale?.idArchivio ?? null,
+    ripresa: true
+  }));
+  const [caricamento, setCaricamento] = useState(!!apertura.id);
+  /**
+   * Il documento com'è in archivio, per identità: finché a schermo c'è proprio
+   * questo non c'è niente da scrivere. Aprire un lavoro per guardarlo non è
+   * modificarlo.
+   */
+  const inArchivio = useRef<DocumentoNesting | null>(null);
   // PORTE del sopralluogo: tipi, e quante ne dicono le etichette sulle foto
   const porteProgetto = useLiveQuery(
     () => (progettoId ? portePerProgetto(progettoId) : Promise.resolve([] as Porta[])),
@@ -349,61 +394,63 @@ export function NestingPage({
   const [copieScelte, setCopieScelte] = useState<Record<string, number>>({});
   const rifTabella = useRef<HTMLDivElement>(null);
   const [apri, setApri] = useState(false);
+  const [conferma, setConferma] = useState<RichiestaConferma | null>(null);
   const [chiediNome, setChiediNome] = useState(false);
   const [esporta, setEsporta] = useState(false);
   const [pdfInCorso, setPdfInCorso] = useState(false);
   /** PDF appena generato, mostrato in anteprima prima di mandarlo via */
   const [anteprima, setAnteprima] = useState<Blob | null>(null);
 
-  // apertura di un lavoro dell'archivio: il documento arriva dal database
+  /**
+   * APERTURA DI UN LAVORO DELL'ARCHIVIO: comanda il database.
+   *
+   * Vale anche riprendendo la bozza di un lavoro già archiviato: quello che
+   * c'era a schermo l'ultima volta può essere più vecchio del lavoro vero, e
+   * alla prima modifica ci finirebbe sopra. L'eccezione è la bozza con
+   * modifiche mai arrivate in archivio (l'app chiusa a metà, il telefono
+   * pieno): lì c'è di più, e si riparte da quella.
+   */
   useEffect(() => {
-    if (!id) return;
+    const quale = apertura.id;
+    if (!quale) return;
     let vivo = true;
-    leggiNesting(id)
+    const sospesa =
+      apertura.ripresa && bozza?.inSospeso && bozza.idArchivio === quale ? bozza.documento : null;
+    leggiNesting(quale)
       .then((l) => {
         if (!vivo) return;
-        const documento = l && migraDocumento(l.documento);
-        if (documento) {
-          setDoc({ ...documento, nome: l!.nome });
-          setCartellaId(l!.cartellaId ?? null);
-          setProgettoId(l!.progettoId ?? null);
+        const salvato = l && migraDocumento(l.documento);
+        const documento = l && (sospesa ?? (salvato && { ...salvato, nome: l.nome }));
+        if (l && documento) {
+          inArchivio.current = sospesa ? null : documento;
+          setDoc(documento);
+          setIdArchivio(quale);
+          setCartellaId(l.cartellaId ?? null);
+          setProgettoId(l.progettoId ?? null);
         } else {
-          mostraToast('errore', 'Il lavoro non è stato trovato in archivio.');
+          // non c'è più: da qui in poi si lavora su una bozza. Tenersi il suo
+          // id vorrebbe dire far rinascere un lavoro cancellato, col contenuto
+          // di quello che c'è a schermo
+          setIdArchivio(null);
+          setCartellaId((c) => c ?? dentro ?? null);
+          if (id) {
+            setDoc(documentoVuoto());
+            mostraToast('errore', 'Il lavoro non è stato trovato in archivio.');
+          }
         }
         setCaricamento(false);
       })
-      .catch(() => vivo && setCaricamento(false));
+      .catch(() => {
+        if (!vivo) return;
+        setIdArchivio(null);
+        setCaricamento(false);
+        mostraToast('errore', 'Il lavoro non si è aperto: torna indietro e riprova.');
+      });
     return () => {
       vivo = false;
     };
-  }, [id]);
-
-  // BOZZA RIPRESA di un lavoro già in archivio: il documento arriva da lì —
-  // può contenere modifiche non ancora scritte — ma la cartella la sa solo il
-  // database, e va ritrovata prima che il salvataggio automatico scriva
-  useEffect(() => {
-    if (id || !idArchivio || cartellaId !== undefined) return;
-    let vivo = true;
-    void leggiNesting(idArchivio).then((l) => {
-      if (!vivo || !l) return;
-      setCartellaId(l.cartellaId ?? null);
-      setProgettoId(l.progettoId ?? null);
-    });
-    return () => {
-      vivo = false;
-    };
-  }, [id, idArchivio, cartellaId]);
-
-  // il lavoro resta fra una navigazione e l'altra (e fra le sessioni)
-  useEffect(() => {
-    if (caricamento) return;
-    try {
-      localStorage.setItem(CHIAVE_BOZZA, JSON.stringify({ documento: doc, idArchivio }));
-      localStorage.removeItem(CHIAVE_VECCHIA);
-    } catch {
-      // spazio esaurito o modalità privata: si continua senza salvare
-    }
-  }, [doc, idArchivio, caricamento]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apertura]);
 
   const mat = doc.materiali.find((m) => m.id === doc.attivo) ?? doc.materiali[0];
 
@@ -733,7 +780,10 @@ export function NestingPage({
         cartellaId,
         ...(progettoId ? { progettoId } : {})
       });
-      setDoc(documento);
+      // quello che si è cambiato mentre si salvava non si butta: ha già il suo
+      // salvataggio in coda
+      inArchivio.current = documento;
+      setDoc((d) => (d === doc ? documento : { ...d, nome: titolo }));
       setIdArchivio(id);
       // il PDF nasce insieme al lavoro: nell'archivio si apre con un tocco
       await rigeneraPdf(id, documento);
@@ -762,12 +812,15 @@ export function NestingPage({
    * di taglio dell'ultima versione, senza doverlo esportare a mano.
    */
   const rigeneraPdf = async (idLavoro: string, documento: DocumentoNesting) => {
+    // la data del PDF è quella di QUANDO SI COMINCIA: se mentre lo si fa cambia
+    // un pezzo, questo è già vecchio e deve risultare tale
+    const cominciato = Date.now();
     try {
       const { generaPdfNesting } = await import('../pdf/nesting');
       // le stesse opzioni scelte a mano nell'esportazione: il PDF salvato non
       // può essere diverso da quello che si è visto in anteprima
       const blob = await generaPdfNesting(documento, documento.stampa ?? OPZIONI_PDF_PREDEFINITE);
-      await salvaPdfNesting(idLavoro, blob, __BUILD__);
+      await salvaPdfNesting(idLavoro, blob, __BUILD__, cominciato);
     } catch {
       // un PDF non riuscito non deve far perdere il lavoro: resta il
       // precedente, e `pdfIl` più vecchio dirà che va rifatto
@@ -782,26 +835,30 @@ export function NestingPage({
    * dopo di lei. Le due attese sono diverse perché il documento costa poco e
    * il PDF costa: mentre si digita una misura non ha senso rigenerarlo.
    */
-  const primoGiro = useRef(true);
+  const scrittura: Rimandato<{
+    id: string;
+    documento: DocumentoNesting;
+    cartellaId: string | null | undefined;
+  }> = useRimandato(async (d) => {
+    await salvaNesting(d.id, d.documento.nome.trim() || 'Lavoro senza nome', d.documento, {
+      cartellaId: d.cartellaId
+    });
+    inArchivio.current = d.documento;
+    bozzaArrivata(d.id, d.documento);
+  }, 700);
+
   useEffect(() => {
-    if (!idArchivio || caricamento) return;
-    // al primo render dopo l'apertura non c'è niente di nuovo da scrivere
-    if (primoGiro.current) {
-      primoGiro.current = false;
-      return;
-    }
-    const scrittura = setTimeout(() => {
-      void salvaNesting(idArchivio, doc.nome.trim() || 'Lavoro senza nome', doc, {
-        cartellaId
-      });
-    }, 700);
+    if (caricamento) return;
+    const inSospeso = !!idArchivio && doc !== inArchivio.current;
+    // la bozza si scrive subito: resta fra una navigazione e l'altra, fra una
+    // sessione e l'altra, e se l'app si chiude prima del salvataggio
+    scriviBozza({ documento: doc, idArchivio, inSospeso });
+    if (!idArchivio || !inSospeso) return;
+    scrittura.programma({ id: idArchivio, documento: doc, cartellaId });
     const stampa = setTimeout(() => {
       void rigeneraPdf(idArchivio, doc);
     }, 2500);
-    return () => {
-      clearTimeout(scrittura);
-      clearTimeout(stampa);
-    };
+    return () => clearTimeout(stampa);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc, idArchivio, cartellaId, caricamento]);
 
@@ -1312,7 +1369,15 @@ export function NestingPage({
             className="btn icona piccolo"
             aria-label={`Elimina l’essenza ${mat.nome}`}
             disabled={doc.materiali.length <= 1}
-            onClick={() => eliminaMateriale(mat.id)}
+            onClick={() =>
+              mat.pezzi.length === 0
+                ? eliminaMateriale(mat.id)
+                : setConferma({
+                    titolo: `Eliminare l’essenza «${mat.nome || 'senza nome'}»?`,
+                    messaggio: `Va via con la sua lista (${mat.pezzi.length} ${mat.pezzi.length === 1 ? 'pezzo' : 'pezzi'}). L’operazione NON è annullabile.`,
+                    onConferma: () => eliminaMateriale(mat.id)
+                  })
+            }
           >
             <Icona nome="cestino" dimensione={16} />
           </button>
@@ -2020,20 +2085,38 @@ export function NestingPage({
           onChiudi={() => setApri(false)}
           onApri={(lavoro) => {
             setApri(false);
-            naviga({ nome: 'nesting', id: lavoro.id });
+            if (lavoro.id === idArchivio) return;
+            if (lavoro.id !== id) {
+              naviga({ nome: 'nesting', id: lavoro.id });
+              return;
+            }
+            // l'indirizzo è già il suo (si era cominciato un lavoro nuovo da
+            // qui): la pagina non cambia da sola, e lo si rilegge a mano
+            setCaricamento(true);
+            setApertura({ id: lavoro.id, ripresa: false });
+          }}
+          onEliminato={(eliminato) => {
+            if (eliminato !== idArchivio) return;
+            // è quello a schermo: resta come bozza, e la prossima modifica non
+            // deve farlo rinascere in archivio
+            scrittura.annulla();
+            setIdArchivio(null);
           }}
           onNuovo={() => {
+            void scrittura.subito();
             setDoc(documentoVuoto());
             setIdArchivio(null);
             setApri(false);
           }}
           onEsempio={() => {
+            void scrittura.subito();
             setDoc(documentoEsempio());
             setIdArchivio(null);
             setApri(false);
           }}
         />
       )}
+      <ConfermaDialog richiesta={conferma} onChiudi={() => setConferma(null)} />
     </div>
   );
 }
@@ -2619,16 +2702,19 @@ function ModaleArchivio({
   idCorrente,
   onChiudi,
   onApri,
+  onEliminato,
   onNuovo,
   onEsempio
 }: {
   idCorrente: string | null;
   onChiudi: () => void;
   onApri: (lavoro: LavoroNesting) => void;
+  onEliminato: (id: string) => void;
   onNuovo: () => void;
   onEsempio: () => void;
 }) {
   const [lavori, setLavori] = useState<LavoroNesting[] | null>(null);
+  const [conferma, setConferma] = useState<RichiestaConferma | null>(null);
 
   useEffect(() => {
     let vivo = true;
@@ -2642,8 +2728,11 @@ function ModaleArchivio({
 
   const elimina = async (id: string) => {
     await eliminaNesting(id);
+    onEliminato(id);
     setLavori((l) => (l ?? []).filter((x) => x.id !== id));
   };
+
+  if (conferma) return <ConfermaDialog richiesta={conferma} onChiudi={() => setConferma(null)} />;
 
   return (
     <Modale titolo="Lavori di nesting" onChiudi={onChiudi}>
@@ -2682,7 +2771,13 @@ function ModaleArchivio({
                 <button
                   className="btn icona piccolo"
                   aria-label={`Elimina ${l.nome}`}
-                  onClick={() => void elimina(l.id)}
+                  onClick={() =>
+                    setConferma({
+                      titolo: `Eliminare il piano di taglio «${l.nome}»?`,
+                      messaggio: 'L’operazione NON è annullabile.',
+                      onConferma: () => void elimina(l.id).catch(() => undefined)
+                    })
+                  }
                 >
                   <Icona nome="cestino" dimensione={16} />
                 </button>

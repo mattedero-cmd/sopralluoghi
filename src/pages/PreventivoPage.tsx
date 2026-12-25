@@ -23,6 +23,7 @@ import { ConfermaDialog, StatoApp, type RichiestaConferma } from '../components/
 import { SelettoreCliente } from './ClientiPage';
 import { mostraToast } from '../state/toast';
 import { condividiOScarica, nomeFileSicuro } from '../utils/share';
+import { useRimandato } from '../utils/rimandato';
 import { Icona } from '../components/Icona';
 import {
   analizzaMisura,
@@ -56,7 +57,6 @@ export function PreventivoPage({ id }: { id: string }) {
   const [conferma, setConferma] = useState<RichiestaConferma | null>(null);
   const [scegliCliente, setScegliCliente] = useState(false);
   const [pdfInCorso, setPdfInCorso] = useState(false);
-  const timer = useRef<number | null>(null);
 
   useEffect(() => {
     let attivo = true;
@@ -75,27 +75,23 @@ export function PreventivoPage({ id }: { id: string }) {
     [preventivo?.progettoId]
   );
 
-  /** autosave con debounce breve: ogni modifica viene persistita */
+  /**
+   * Ogni modifica si salva da sola, poco dopo. Due campi cambiati di fila — lo
+   * sconto appena scritto e poi il regime fiscale — si salvano insieme: prima
+   * il secondo scacciava il primo, che a schermo c'era e nel preventivo no.
+   */
+  const scrittura = useRimandato<Partial<Preventivo>>(
+    (modifiche) => aggiornaPreventivo(id, modifiche),
+    350,
+    (prima, dopo) => ({ ...prima, ...dopo })
+  );
   const applica = useCallback(
     (modifiche: Partial<Preventivo>) => {
-      setPreventivo((prev) => {
-        if (!prev) return prev;
-        const nuovo = { ...prev, ...modifiche };
-        if (timer.current !== null) clearTimeout(timer.current);
-        timer.current = window.setTimeout(() => {
-          void aggiornaPreventivo(prev.id, modifiche);
-        }, 350);
-        return nuovo;
-      });
+      setPreventivo((prev) => (prev ? { ...prev, ...modifiche } : prev));
+      scrittura.programma(modifiche);
     },
-    []
+    [scrittura]
   );
-
-  useEffect(() => {
-    return () => {
-      if (timer.current !== null) clearTimeout(timer.current);
-    };
-  }, []);
 
   if (preventivo === undefined) return <div className="app" />;
   if (preventivo === null) {

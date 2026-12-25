@@ -1710,10 +1710,22 @@ export async function nestingDiProgetto(progettoId: ID): Promise<LavoroNesting |
     .sort((a, b) => b.modificatoIl - a.modificatoIl)[0];
 }
 
-/** aggiorna il solo PDF di un lavoro già salvato, con la build che l'ha fatto */
-export async function salvaPdfNesting(id: ID, pdf: Blob, app: string): Promise<void> {
+/**
+ * Aggiorna il solo PDF di un lavoro già salvato, con la build che l'ha fatto.
+ *
+ * `cominciato` è il momento in cui si è letto il documento per stamparlo. Sul
+ * telefono un PDF ci mette qualche secondo, e se intanto si corregge un pezzo
+ * quello che esce è già vecchio: datarlo alla fine lo faceva passare per
+ * buono, e dall'archivio si apriva un piano di taglio con le misure di prima.
+ */
+export async function salvaPdfNesting(
+  id: ID,
+  pdf: Blob,
+  app: string,
+  cominciato: number
+): Promise<void> {
   await scrivi('salvare il PDF del piano di taglio', () =>
-    db.nesting.update(id, { pdf, pdfIl: ora(), pdfApp: app })
+    db.nesting.update(id, { pdf, pdfIl: cominciato, pdfApp: app })
   );
 }
 

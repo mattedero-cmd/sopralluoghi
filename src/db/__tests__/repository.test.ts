@@ -335,7 +335,7 @@ describe('lavori di nesting in archivio', () => {
     expect(dopo!.pdfIl!).toBeLessThan(dopo!.modificatoIl);
 
     // rigenerato: torna allineato
-    await salvaPdfNesting('n3', new Blob(['%PDF-1.4 nuovo']), 'build-1');
+    await salvaPdfNesting('n3', new Blob(['%PDF-1.4 nuovo']), 'build-1', Date.now());
     const rifatto = await db.nesting.get('n3');
     expect(rifatto!.pdfIl!).toBeGreaterThanOrEqual(rifatto!.modificatoIl);
     expect(rifatto!.pdfApp).toBe('build-1');
@@ -352,7 +352,7 @@ describe('lavori di nesting in archivio', () => {
 
   it('un PDF fatto da una build precedente va rifatto, anche senza modifiche', async () => {
     await salvaNesting('n6', 'Taglio', { a: 1 });
-    await salvaPdfNesting('n6', new Blob(['%PDF']), 'build-1');
+    await salvaPdfNesting('n6', new Blob(['%PDF']), 'build-1', Date.now());
     const l = (await db.nesting.get('n6'))!;
     expect(pdfDaRifare(l, 'build-1')).toBe(false);
     // l'app è stata aggiornata: il disegno può essere cambiato
@@ -361,6 +361,15 @@ describe('lavori di nesting in archivio', () => {
     expect(pdfDaRifare({ ...l, pdf: undefined }, 'build-1')).toBe(true);
     // così come dopo una modifica al lavoro
     expect(pdfDaRifare({ ...l, modificatoIl: l.pdfIl! + 1 }, 'build-1')).toBe(true);
+  });
+
+  it('un pezzo corretto mentre il PDF si stava facendo: quel PDF è già vecchio', async () => {
+    await salvaNesting('n7', 'Taglio', { pezzi: 3 });
+    const cominciato = Date.now();
+    await new Promise((r) => setTimeout(r, 3));
+    await salvaNesting('n7', 'Taglio', { pezzi: 4 }); // intanto si corregge
+    await salvaPdfNesting('n7', new Blob(['%PDF coi tre pezzi']), 'build-1', cominciato);
+    expect(pdfDaRifare((await db.nesting.get('n7'))!, 'build-1')).toBe(true);
   });
 
   it('il backup non porta con sé il Blob del PDF, che in JSON andrebbe perso', async () => {

@@ -62,7 +62,7 @@ async function preparaFile(
       const documento = migraDocumento(l.documento);
       if (!documento) continue;
       pdf = await generaPdfNesting(documento, documento.stampa ?? OPZIONI_PDF_PREDEFINITE);
-      await salvaPdfNesting(l.id, pdf, build);
+      await salvaPdfNesting(l.id, pdf, build, l.modificatoIl);
     }
     if (pdf) file.push({ nome: nomeFileSicuro(l.nome, 'pdf'), dati: pdf });
   }
