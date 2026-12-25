@@ -12,7 +12,7 @@ import type {
 } from '../db/types';
 import { arrotondaMisura, haCalibrazione, misuraSegmento } from './calibrazione';
 import { circumcentro, distanza, dot, normale, normalizza, scala, somma, sottrai } from './punti';
-import { formattaNumero } from '../utils/format';
+import { daMillimetri, formattaNumero, inMillimetri } from '../utils/format';
 
 /**
  * Quotatura tecnica IN SERIE (catena di quote, §5.1 del briefing).
@@ -298,9 +298,10 @@ export function ricalcolaForo(q: QuotaTecnica, foto: CalibFoto, unita: Unita): F
 
 /** Callout dello smusso: `C{x}` (≈45°) oppure `{lunghezza} × {angolo}°` (ISO 3040). */
 export function designazioneSmusso(
-  s: Pick<SmussoTecnico, 'modo' | 'catetoReale' | 'angoloGradi'>
+  s: Pick<SmussoTecnico, 'modo' | 'catetoReale' | 'angoloGradi'>,
+  unita?: Unita
 ): string {
-  const len = s.catetoReale === null ? '?' : formattaNumero(s.catetoReale);
+  const len = s.catetoReale === null ? '?' : formattaNumero(s.catetoReale, unita);
   if (s.modo === 'C') return `C${len}`;
   const ang = s.angoloGradi === null ? '45' : formattaNumero(s.angoloGradi);
   return `${len} × ${ang}°`;
@@ -343,7 +344,10 @@ export function generaSmusso(
     catetoReale,
     angoloGradi: opts.angoloGradi,
     modo: opts.modo,
-    designazione: designazioneSmusso({ modo: opts.modo, catetoReale, angoloGradi: opts.angoloGradi }),
+    designazione: designazioneSmusso(
+      { modo: opts.modo, catetoReale, angoloGradi: opts.angoloGradi },
+      opts.unita
+    ),
     leader
   };
   return { smusso };
@@ -356,7 +360,52 @@ export function ricalcolaSmusso(q: QuotaTecnica, foto: CalibFoto, unita: Unita):
     ? misuraSegmento(q.smusso.a, q.smusso.b, foto, unita)
     : q.smusso.catetoReale;
   const s = { ...q.smusso, catetoReale };
-  return { ...s, designazione: designazioneSmusso(s) };
+  return { ...s, designazione: designazioneSmusso(s, unita) };
+}
+
+/**
+ * CAMBIARE UNITÀ A UNA QUOTA TECNICA.
+ *
+ * Finché le misure le ha prese la calibrazione si rileggono dalla foto, nella
+ * nuova unità. Ma se una è stata corretta a mano — 47,5 col metro, dove la
+ * foto diceva 46,9 — rileggerle tutte la buttava via: si passava ai millimetri
+ * e tornava 469, senza dirlo. Lì si CONVERTE quello che c'è scritto.
+ *
+ * Senza calibrazione i numeri sono tutti battuti a mano e restano quelli:
+ * si sta correggendo l'etichetta, non la misura.
+ */
+export function tecnicaInUnita(q: QuotaTecnica, unita: Unita, foto: CalibFoto): QuotaTecnica {
+  if (q.unita === unita) return q;
+  if (!haCalibrazione(foto) || q.valoreAuto !== false) {
+    return {
+      ...q,
+      unita,
+      quote: ricalcolaValori(q, foto, unita),
+      ...(q.foro ? { foro: ricalcolaForo(q, foto, unita) ?? q.foro } : {}),
+      ...(q.smusso ? { smusso: ricalcolaSmusso(q, foto, unita) ?? q.smusso } : {})
+    };
+  }
+  const nella = (v: number | null) => {
+    if (v === null) return null;
+    const c = arrotondaMisura(Math.abs(daMillimetri(inMillimetri(v, q.unita), unita)), unita);
+    return v < 0 ? -c : c;
+  };
+  const smusso = q.smusso && { ...q.smusso, catetoReale: nella(q.smusso.catetoReale) };
+  return {
+    ...q,
+    unita,
+    quote: q.quote.map((x) => ({ ...x, valore: nella(x.valore) })),
+    ...(q.foro
+      ? {
+          foro: {
+            ...q.foro,
+            raggioReale: nella(q.foro.raggioReale),
+            diametroReale: nella(q.foro.diametroReale)
+          }
+        }
+      : {}),
+    ...(smusso ? { smusso: { ...smusso, designazione: designazioneSmusso(smusso, unita) } } : {})
+  };
 }
 
 /** Leader di default per un'ancora di filettatura (in alto a destra). */

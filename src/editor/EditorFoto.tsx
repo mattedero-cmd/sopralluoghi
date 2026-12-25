@@ -107,7 +107,7 @@ import {
   simboliPoligono,
   versiSegmento
 } from '../geometry/primitive';
-import { ricalcolaTecniche } from '../geometry/quotaTecnica';
+import { conStato, inAttesaDellaFoto, latoScritto, rimisura } from '../geometry/misureAMano';
 import { raddrizzaStanza, ricostruisciOrtogonale } from '../geometry/schizzo';
 import {
   applicaDistanza,
@@ -164,6 +164,7 @@ import {
 import { InputMisura } from '../components/InputMisura';
 import { condividiOScarica, nomeFileSicuro } from '../utils/share';
 import { nuovoId } from '../utils/id';
+import { useRimandato } from '../utils/rimandato';
 import { renderFotoAnnotata, renderFotoPulita } from '../render/renderAnnotata';
 import { avviaDettatura, dettaturaDisponibile } from '../utils/dettatura';
 import { Icona, type NomeIcona } from '../components/Icona';
@@ -1118,7 +1119,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
   /** commit dalle modifiche di geometria: i valori auto vengono ricalcolati */
   const commitGeometria = useCallback(
     (nuove: Annotazione[]) => {
-      const agg = foto ? ricalcolaTecniche(applicaValoriAuto(nuove, foto), foto) : nuove;
+      const agg = foto ? rimisura(nuove, foto) : nuove;
       commit(agg);
     },
     [commit, foto]
@@ -1148,10 +1149,11 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
       setPianoAttivo(null);
       mostraToast('info', 'È tornata com’era anche la calibrazione.');
     }
-    const lista = ricalcolaTecniche(applicaValoriAuto(meta.annotazioni, come), come);
+    const lista = rimisura(meta.annotazioni, come);
     // il piano nato dalle forme è già quello giusto: non va rifatto adesso, o
     // si perderebbe «Ripristina»
     firmaForme.current = firmaDelleForme(lista);
+    rifaiPiani.annulla();
     setAnnotazioni(lista);
     programmaSalvataggio(lista);
     if (selezioneId && !lista.some((x) => x.id === selezioneId)) setSelezioneId(null);
@@ -1570,8 +1572,12 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
         return true;
       }
     }
-    // fallback: salva solo il valore (nessun adattamento geometrico)
-    scrivi({ segmenti: nuoviSegs, valoreAuto: false });
+    // su una foto si scrive il solo numero: la forma disegnata resta dov'è
+    scrivi(
+      foto.ePianta
+        ? { segmenti: nuoviSegs, valoreAuto: false }
+        : latoScritto({ ...poli, segmenti: nuoviSegs }, indice, valore)
+    );
     return true;
   };
 
@@ -3303,11 +3309,19 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
   // ---------------------------------------------------------------------------
 
   /** dopo un cambio di calibrazione i valori auto vengono ricalcolati */
-  const ricalcolaConCalibrazione = (fotoAggiornata: Pick<Foto, 'scala' | 'piano' | 'piani'>) => {
+  const ricalcolaConCalibrazione = (
+    fotoAggiornata: Pick<Foto, 'scala' | 'piano' | 'piani'>,
+    /** l'ha chiesta chi rileva: anche chi era rimasto col «?» prende la misura */
+    chiesta = true
+  ) => {
     if (!annotazioni || !foto) return;
     // con le misure della foto: servono a capire da che parte dello spigolo
     // cade ogni quota, quando le pareti sono più d'una
-    commit(applicaValoriAuto(annotazioni, { ...foto, ...fotoAggiornata }), fotoAggiornata);
+    const come = { ...foto, ...fotoAggiornata };
+    commit(
+      rimisura(chiesta ? inAttesaDellaFoto(annotazioni, come) : annotazioni, come),
+      fotoAggiornata
+    );
   };
 
   const salvaScala = async (px: number, reale: number, unita: Unita) => {
@@ -3397,11 +3411,23 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
    */
   const firmaForme = useRef<string | null>(null);
   /**
-   * L'attesa vive in un `ref`, non nel ciclo di vita dell'effetto: un
-   * ri-render qualunque — e ne arrivano in continuazione — ne annullerebbe la
-   * pulizia, e il ricalcolo non scatterebbe mai.
+   * L'attesa non sta nel ciclo di vita dell'effetto: un ri-render qualunque —
+   * e ne arrivano in continuazione — la annullerebbe, e il ricalcolo non
+   * scatterebbe mai. Il conto si fa sulle forme di QUEL momento, non su quelle
+   * di mezzo secondo prima. E uscendo dalla foto si fa subito, non si lascia
+   * perdere: riaprendola non si ricalcola niente, e la prospettiva resterebbe
+   * quella della misura sbagliata appena corretta.
    */
-  const attesaPiani = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rifaiPiani = useRimandato<true>(async () => {
+    if (!foto || !annotazioni || pianoLive) return;
+    const piani = [foto.piano, ...(foto.piani ?? [])].filter((x): x is PianoProspettiva => !!x);
+    const nuovi = pianiAggiornati(piani, annotazioni);
+    if (!nuovi || nuovi.length === 0) return;
+    const [primo, ...altri] = pianiAgganciati(nuovi, foto.larghezzaPx, foto.altezzaPx);
+    void aggiornaFoto(foto.id, { piano: primo, piani: altri });
+    ricalcolaConCalibrazione({ scala: foto.scala, piano: primo, piani: altri }, false);
+    salvaOra();
+  }, 500);
   useEffect(() => {
     if (!foto || !annotazioni || pianoLive) return;
     const piani = [foto.piano, ...(foto.piani ?? [])].filter(
@@ -3414,26 +3440,8 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
     const primoGiro = firmaForme.current === null;
     firmaForme.current = firma;
     if (primoGiro) return; // aprendo la foto non si tocca niente
-    if (attesaPiani.current) clearTimeout(attesaPiani.current);
-    attesaPiani.current = setTimeout(() => {
-      attesaPiani.current = null;
-      const nuovi = pianiAggiornati(piani, annotazioni);
-      if (!nuovi || nuovi.length === 0) return;
-      const attaccati = pianiAgganciati(nuovi, foto.larghezzaPx, foto.altezzaPx);
-      const [primo, ...altri] = attaccati;
-      void aggiornaFoto(foto.id, { piano: primo, piani: altri });
-      ricalcolaConCalibrazione({ scala: foto.scala, piano: primo, piani: altri });
-    }, 500);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [annotazioni, foto, pianoLive]);
-
-  // uscendo dalla foto non resta niente in sospeso
-  useEffect(
-    () => () => {
-      if (attesaPiani.current) clearTimeout(attesaPiani.current);
-    },
-    []
-  );
+    rifaiPiani.programma(true);
+  }, [annotazioni, foto, pianoLive, rifaiPiani]);
 
   /**
    * La foto COME LA VEDE IL DISEGNO: se una parete è in mano, al suo posto
@@ -3545,7 +3553,8 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
         ? formaPerLaScala(a as QuotaPoligono, idx, q.valore as number, q.unita)
         : a
     );
-    commit(applicaValoriAuto(conAuto, { ...foto, scala, piano: foto.piano }), { scala });
+    const conScala = { ...foto, scala };
+    commit(rimisura(inAttesaDellaFoto(conAuto, conScala), conScala), { scala });
     mostraToast('successo', 'Scala ricavata dal lato: i lati senza misura sono ora calcolati.');
   };
 
@@ -6120,8 +6129,10 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
             setSelezioneId(null);
             setQuotaInModifica(null);
           };
-          const salva = (nuova: Annotazione) => {
-            commit(annotazioni.map((a) => (a.id === nuova.id ? nuova : a)));
+          const salva = (nuova: Quota | QuotaRaggio | QuotaAngolare) => {
+            const prima = a0 as typeof nuova;
+            const finale = conStato({ ...nuova, stato: prima.stato }, nuova.stato, foto);
+            commit(annotazioni.map((a) => (a.id === nuova.id ? rimisura([finale], foto)[0] : a)));
             setQuotaInModifica(null);
           };
           if (a0.tipo === 'quota')
@@ -6200,10 +6211,10 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
                 // un'altra unità si convertono, non si rietichettano
                 const inUnita = mod.unita && mod.unita !== poli.unita && misurataDallApp(poli);
                 const base = inUnita ? formaInUnita(poli, mod.unita as Unita) : poli;
+                const { stato, ...altro } = mod;
+                const forma: QuotaPoligono = { ...base, lati: undefined, offsetLati: undefined, ...altro };
                 const nuove = annotazioni.map((a) =>
-                  a.id === poli.id
-                    ? ({ ...base, lati: undefined, offsetLati: undefined, ...mod } as QuotaPoligono)
-                    : a
+                  a.id === poli.id ? (stato ? conStato(forma, stato, foto) : forma) : a
                 );
                 if (inUnita) commitGeometria(nuove);
                 else commit(nuove);
@@ -6863,13 +6874,33 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
                   }
                 }
                 // valore/offset/posizione/nota → segmento; unità/stato/colore → poligono
-                scriviPoligono({
-                  segmenti: nuoviSegs,
-                  unita: nuova.unita,
-                  stato: nuova.stato,
-                  valoreAuto: false,
-                  stile: nuova.stile
-                });
+                if (foto.ePianta) {
+                  scriviPoligono({
+                    segmenti: nuoviSegs,
+                    unita: nuova.unita,
+                    stato: nuova.stato,
+                    valoreAuto: false,
+                    stile: nuova.stile
+                  });
+                } else {
+                  // toccare la nota o l'abbondanza non è riscrivere la misura:
+                  // un numero preso dalla foto continua a seguirla
+                  const scritta = extra?.riscritta === true;
+                  const conLato: QuotaPoligono = {
+                    ...poli,
+                    segmenti: segs.map((s, i) =>
+                      i === rif.indice ? { ...nuovoSeg, valore: seg.valore, manuale: seg.manuale } : s
+                    )
+                  };
+                  const forma: QuotaPoligono = {
+                    ...conLato,
+                    ...(scritta ? latoScritto(conLato, rif.indice, nuova.valore) : {}),
+                    unita: nuova.unita,
+                    stile: nuova.stile
+                  };
+                  const { segmenti, valoreAuto, stato } = conStato(forma, nuova.stato, foto);
+                  scriviPoligono({ segmenti, valoreAuto, stato, unita: forma.unita, stile: forma.stile });
+                }
                 tornaAlPoligono();
               }}
             />
@@ -7289,7 +7320,11 @@ function EditorQuota({
    * `perimetro` quella della forma, da mostrare come segnaposto.
    */
   sbordoLato?: { valore?: number; perimetro?: number };
-  onSalva: (q: Quota, extra?: { simbolo?: string; abbLato?: number | null }) => void;
+  /** `riscritta`: la misura l'ha battuta chi rileva, non è più quella che c'era */
+  onSalva: (
+    q: Quota,
+    extra: { riscritta: boolean; simbolo?: string; abbLato?: number | null }
+  ) => void;
   /** se presente, mostra "Usa come scala": ricava la calibrazione da questa
    *  misura (utile sulle piante non calibrate) */
   onCalibraDaQuota?: (q: Quota) => void;
@@ -7488,19 +7523,19 @@ function EditorQuota({
         nota: nota.trim() || undefined,
         abbInizio: abbA || undefined,
         abbFine: abbB || undefined,
-        // un valore inserito a mano qui non viene più sovrascritto dalla calibrazione
-        valoreAuto: false,
+        // un valore inserito a mano qui non viene più sovrascritto dalla
+        // calibrazione; uno lasciato com'era sì, anche salvando
+        valoreAuto: riscritta ? false : quota.valoreAuto,
         stato,
         stile
       },
-      nomenclatura || sbordoLato
-        ? {
-            simbolo: nomenclatura ? simbolo.trim() || undefined : undefined,
-            // campo vuoto = non impostata, e il lato segue il perimetro;
-            // uno zero scritto a mano invece è una scelta e resta
-            ...(sbordoLato ? { abbLato: analizzaMisura(abbSbordo) } : {})
-          }
-        : undefined
+      {
+        riscritta,
+        simbolo: nomenclatura ? simbolo.trim() || undefined : undefined,
+        // campo vuoto = non impostata, e il lato segue il perimetro;
+        // uno zero scritto a mano invece è una scelta e resta
+        ...(sbordoLato ? { abbLato: analizzaMisura(abbSbordo) } : {})
+      }
     );
   };
 
@@ -7748,9 +7783,21 @@ function EditorCerchio({
     raggio.valore === null ? '' : String(raggio.valore).replace('.', ',')
   );
   const [unita, setUnita] = useState<Unita>(raggio.unita);
-  /** il numero nel campo l'ha riscritto chi rileva: cambiando unità resta quello */
-  const [riscritto, setRiscritto] = useState(false);
+  /** il numero nel campo è quello della foto: cambiando unità, o passando dal
+   *  raggio al diametro, il cerchio resta grande uguale. Riscritto a mano no:
+   *  chi tocca «⌀» sta dicendo che cosa ha misurato */
+  const [dallaFoto, setDallaFoto] = useState(raggio.valoreAuto === true);
   const [modo, setModo] = useState<QuotaRaggio['modo']>(raggio.modo);
+  const cambiaModo = (m: QuotaRaggio['modo']) => {
+    if (m === modo) return;
+    setModo(m);
+    if (!dallaFoto) return;
+    setTestoVal((t) => {
+      const v = analizzaMisura(t);
+      if (v === null) return t;
+      return String(Math.round((m === 'diametro' ? v * 2 : v / 2) * 1e4) / 1e4).replace('.', ',');
+    });
+  };
   const [nota, setNota] = useState(raggio.nota ?? '');
   const [margine, setMargine] = useState(
     raggio.margine === undefined ? '' : String(raggio.margine).replace('.', ',')
@@ -7880,7 +7927,7 @@ function EditorCerchio({
       unita,
       nota: nota.trim() || undefined,
       margine: margineN || undefined,
-      valoreAuto: false,
+      valoreAuto: dallaFoto,
       stato,
       stile
     });
@@ -7908,7 +7955,7 @@ function EditorCerchio({
                   ['diametro', '⌀']
                 ] as Array<[QuotaRaggio['modo'], string]>
               ).map(([m, t]) => (
-                <button key={m} className={modo === m ? 'attivo' : ''} onClick={() => setModo(m)}>
+                <button key={m} className={modo === m ? 'attivo' : ''} onClick={() => cambiaModo(m)}>
                   {t}
                 </button>
               ))}
@@ -7917,7 +7964,7 @@ function EditorCerchio({
               autoFocus
               valore={testoVal}
               onCambia={(t) => {
-                if (t !== testoVal) setRiscritto(true); // uscire dal campo non è riscrivere
+                if (t !== testoVal) setDallaFoto(false); // uscire dal campo non è riscrivere
                 setTestoVal(t);
               }}
               placeholder="es. 50"
@@ -7925,9 +7972,8 @@ function EditorCerchio({
             />
             <select value={unita} onChange={(e) => {
                 const u = e.target.value as Unita;
-                const misurato = raggio.valoreAuto === true && !riscritto;
-                if (misurato) setTestoVal((t) => testoInUnita(t, unita, u));
-                if (abbDelPreset || misurato) setMargine((t) => testoInUnita(t, unita, u));
+                if (dallaFoto) setTestoVal((t) => testoInUnita(t, unita, u));
+                if (abbDelPreset || dallaFoto) setMargine((t) => testoInUnita(t, unita, u));
                 setUnita(u);
               }} style={{ width: 80 }}>
               <option value="mm">mm</option>
@@ -7938,7 +7984,9 @@ function EditorCerchio({
               className="btn"
               onClick={() => {
                 const v = valoreAutomatico({ ...raggio, modo, unita }, foto);
-                if (v !== null) setTestoVal(String(v).replace('.', ','));
+                if (v === null) return;
+                setTestoVal(String(v).replace('.', ','));
+                setDallaFoto(true);
               }}
               title="Ricalcola dalla calibrazione"
             >
@@ -8024,6 +8072,8 @@ function EditorAngolo({
   const [testoVal, setTestoVal] = useState(
     angolo.valore === null ? '' : String(angolo.valore).replace('.', ',')
   );
+  /** i gradi nel campo sono quelli letti sulla foto, non riscritti a mano */
+  const [dallaFoto, setDallaFoto] = useState(angolo.valoreAuto === true);
   const [nota, setNota] = useState(angolo.nota ?? '');
   const [colore, setColore] = useState(angolo.stile.colore);
   const [stato, setStato] = useState<StatoMisura>(angolo.stato);
@@ -8136,7 +8186,7 @@ function EditorAngolo({
       ...angolo,
       valore,
       nota: nota.trim() || undefined,
-      valoreAuto: false,
+      valoreAuto: dallaFoto,
       stato,
       stile
     });
@@ -8160,7 +8210,10 @@ function EditorAngolo({
             <InputMisura
               autoFocus
               valore={testoVal}
-              onCambia={setTestoVal}
+              onCambia={(t) => {
+                if (t !== testoVal) setDallaFoto(false); // uscire dal campo non è riscrivere
+                setTestoVal(t);
+              }}
               placeholder="es. 90"
               style={{ flex: 1 }}
             />
@@ -8169,7 +8222,9 @@ function EditorAngolo({
               className="btn"
               onClick={() => {
                 const v = valoreAutomatico(angolo, foto);
-                if (v !== null) setTestoVal(String(v).replace('.', ','));
+                if (v === null) return;
+                setTestoVal(String(v).replace('.', ','));
+                setDallaFoto(true);
               }}
               title="Ricalcola dalla geometria"
             >
@@ -8363,7 +8418,14 @@ function EditorPoligono({
   const puntoOrigine = poli.punti[idxOrigine] ?? poli.punti[0];
 
   const scriviSegmenti = (segmenti: SegmentoQuota[], extra: Partial<QuotaPoligono> = {}) =>
-    onModifica({ segmenti, lati: undefined, offsetLati: undefined, valoreAuto: false, ...extra });
+    onModifica({
+      segmenti,
+      lati: undefined,
+      offsetLati: undefined,
+      // aggiungere una quota non riscrive le altre: se la forma segue la foto, continua
+      valoreAuto: !foto.ePianta && poli.valoreAuto === true,
+      ...extra
+    });
 
   const haSegmento = (da: number, a: number) =>
     segs.some((s) => (s.da === da && s.a === a) || (s.da === a && s.a === da));
@@ -9703,6 +9765,7 @@ function CampoMisura({
     setTesto(t);
     const v = analizzaMisura(t);
     if (t.trim() !== '' && v === null) return; // conto a metà o input non valido: non salvare
+    if (v === valoreRef.current) return; // uscire dal campo non è riscrivere la misura
     valoreRef.current = v;
     onValore(v);
   };
@@ -10003,7 +10066,14 @@ function ProprietaPoligono({
   const segs = segmentiPoligono(poli);
   const calibrata = haCalibrazione(foto);
   const scriviSegmenti = (segmenti: SegmentoQuota[], extra: Partial<QuotaPoligono> = {}) =>
-    onModifica({ segmenti, lati: undefined, offsetLati: undefined, valoreAuto: false, ...extra });
+    onModifica({
+      segmenti,
+      lati: undefined,
+      offsetLati: undefined,
+      // aggiungere una quota non riscrive le altre: se la forma segue la foto, continua
+      valoreAuto: !foto.ePianta && poli.valoreAuto === true,
+      ...extra
+    });
 
   // lati non ancora quotati (per "+ lato")
   const haSegmento = (da: number, a: number) =>

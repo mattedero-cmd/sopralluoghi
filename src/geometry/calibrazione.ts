@@ -23,7 +23,7 @@ import { direzioneQuota, distanza, dot, scala as scalaPunto, somma, sottrai } fr
  */
 
 type CalibrazioneFoto = Pick<Foto, 'scala' | 'piano' | 'piani'> &
-  Partial<Pick<Foto, 'larghezzaPx' | 'altezzaPx'>>;
+  Partial<Pick<Foto, 'larghezzaPx' | 'altezzaPx' | 'ePianta'>>;
 
 export function haCalibrazione(foto: CalibrazioneFoto): boolean {
   return pianiDi(foto).length > 0 || Boolean(foto.scala);
@@ -240,8 +240,11 @@ export function applicaValoriAuto(annotazioni: Annotazione[], foto: Calibrazione
     if (a.tipo === 'quotaPoligono') {
       const segs = segmentiPoligono(a);
       // in una pianta parametrica (con quote MANUALI) i lati AUTO seguono sempre
-      // la geometria, anche se valoreAuto è false (regime misto manuale/auto)
-      const haManuali = segs.some((s) => s.manuale);
+      // la geometria, anche se valoreAuto è false (regime misto manuale/auto).
+      // Su una FOTO no: `valoreAuto` falso vuol dire che i numeri li ha scritti
+      // chi rileva. Dopo «Usa come scala» un lato è manuale, e l'altezza
+      // corretta a mano subito dopo tornava quella dei pixel spostando la forma
+      const haManuali = !!foto.ePianta && segs.some((s) => s.manuale);
       const auto = a.valoreAuto ?? segs.every((s) => s.valore === null);
       if (!auto && !haManuali) return a;
       if (!haCalibrazione(foto)) return a;

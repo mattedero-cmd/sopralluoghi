@@ -16,9 +16,7 @@ import {
   designazioneSmusso,
   generaParallelo,
   generaProgressiva,
-  ricalcolaForo,
-  ricalcolaSmusso,
-  ricalcolaValori
+  tecnicaInUnita
 } from '../geometry/quotaTecnica';
 import { distanza } from '../geometry/punti';
 
@@ -53,6 +51,9 @@ function CampoValoreTecnico({
       setTesto(testoDi(valore)); // ripristina l'ultimo valore valido
       return;
     }
+    // entrare e uscire dal campo senza cambiare niente non è una correzione: la
+    // quota resta della calibrazione, e la segue se si sposta un punto
+    if (v === valore) return;
     ultimo.current = v;
     onCambia(v);
   };
@@ -129,17 +130,7 @@ export function AmbienteQuotaturaTecnica({
     quote: applicaGeometria(quota, { offset, passo, verso })
   });
 
-  const cambiaUnita = (unita: Unita) => {
-    if (isForo) {
-      onModifica({ ...quota, unita, foro: ricalcolaForo(quota, foto, unita) ?? quota.foro });
-      return;
-    }
-    if (isSmusso) {
-      onModifica({ ...quota, unita, smusso: ricalcolaSmusso(quota, foto, unita) ?? quota.smusso });
-      return;
-    }
-    onModifica({ ...quota, unita, quote: ricalcolaValori(quota, foto, unita) });
-  };
+  const cambiaUnita = (unita: Unita) => onModifica(tecnicaInUnita(quota, unita, foto));
 
   const cambiaVerso = (verso: VersoQuota) => {
     onModifica(conGeometria(offsetCorrente, passoCorrente, verso));
@@ -205,7 +196,7 @@ export function AmbienteQuotaturaTecnica({
     onModifica({
       ...quota,
       ...(manuale ? { valoreAuto: false } : {}),
-      smusso: { ...s, designazione: designazioneSmusso(s) }
+      smusso: { ...s, designazione: designazioneSmusso(s, quota.unita) }
     });
   };
 
