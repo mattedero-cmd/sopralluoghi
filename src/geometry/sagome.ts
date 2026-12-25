@@ -933,7 +933,10 @@ export function sagomaSpeculare<T extends MisureForma>(p: T): T {
     return { ...p, altezza: p.misura3 ?? p.altezza, misura3: p.altezza };
   }
   if (f === 'triangoloL' || f === 'quad') {
-    const poly = poligonoSagoma(p);
+    // il CONTORNO e non il poligono di piazzamento, che su una sagoma
+    // rientrante non c'è: la parete col gradino gemella usciva identica
+    // all'originale, col gradino dalla parte sbagliata
+    const poly = contornoSagoma(p);
     if (!poly) return p;
     const W = Math.max(...poly.map((q) => q[0]));
     // specchiato attorno all'asse verticale, e il giro dei vertici si inverte

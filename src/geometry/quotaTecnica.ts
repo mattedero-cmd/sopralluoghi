@@ -276,7 +276,7 @@ export function generaForo(
   if (!centro) return null;
   const raggioPx = distanza(centro, p0);
   const raggioReale = haCalibrazione(foto) ? misuraSegmento(centro, p0, foto, opts.unita) : null;
-  const diametroReale = raggioReale === null ? null : arrotondaMisura(raggioReale * 2);
+  const diametroReale = raggioReale === null ? null : arrotondaMisura(raggioReale * 2, opts.unita);
   return {
     foro: { centro, raggioPx, raggioReale, diametroReale, modo: opts.modo, etichetta: '' }
   };
@@ -288,7 +288,7 @@ export function ricalcolaForo(q: QuotaTecnica, foto: CalibFoto, unita: Unita): F
   if (!haCalibrazione(foto)) return { ...q.foro };
   const bordo = q.puntiOriginali[0] ?? { x: q.foro.centro.x + q.foro.raggioPx, y: q.foro.centro.y };
   const raggioReale = misuraSegmento(q.foro.centro, bordo, foto, unita);
-  const diametroReale = raggioReale === null ? null : arrotondaMisura(raggioReale * 2);
+  const diametroReale = raggioReale === null ? null : arrotondaMisura(raggioReale * 2, unita);
   return { ...q.foro, raggioReale, diametroReale };
 }
 

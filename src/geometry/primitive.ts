@@ -33,7 +33,6 @@ import {
   fasciaSagoma,
   formaQuadrilatera,
   pannelliDellaForma,
-  sagomaDiTaglioQuad,
   sbordiLati
 } from './formaQuadrilatera';
 import { sbordo } from './pannelli';
@@ -431,7 +430,7 @@ export function primitiveQuotaAngolare(q: QuotaAngolare): Primitiva[] {
 
 export function etichettaRettangolo(q: QuotaRettangolo): string {
   const m = misureElemento(q);
-  const n = (v: number | null) => (v === null ? '?' : formattaNumero(v));
+  const n = (v: number | null) => (v === null ? '?' : formattaNumero(v, q.unita));
   const nome =
     m.forma === 'rettangolo' ? 'Rettangolo' : m.forma === 'trapezio' ? 'Trapezio' : 'Quadrilatero';
   let testo: string;
@@ -547,9 +546,8 @@ export function primitiveAbbondanze(a: Annotazione): Primitiva[] {
     if (!(abb.sinistra > 0 || abb.destra > 0 || abb.sopra > 0 || abb.sotto > 0)) return [];
     try {
       const H = calcolaOmografia(forma.verticiNetti, forma.quad);
-      const taglio = sagomaDiTaglioQuad(forma.verticiNetti, abb);
       return contorno(
-        taglio.map((p) => applicaOmografia(H, p)),
+        forma.verticiTaglio.map((p) => applicaOmografia(H, p)),
         a.stile.spessore
       );
     } catch {
@@ -679,7 +677,9 @@ export function primitivePannelli(
   if (abbondanze.inizio || abbondanze.fine || abbondanze.trasversaleInizio || abbondanze.trasversaleFine) {
     // il contorno si ritaglia dalla sagoma di taglio: sotto una falda il telo
     // è un trapezio, e un rettangolo direbbe di tagliare il pezzo sbagliato
-    const taglio = sagomaDiTaglioQuad(forma.verticiNetti, forma.abbondanze);
+    // da cinque lati in su le abbondanze stanno sui lati, e la sagoma di taglio
+    // l'ha già fatta chi ha letto le quote
+    const taglio = forma.verticiTaglio;
     for (const telo of pannelli) {
       const ritagliato = fasciaSagoma(taglio, pann.asse, telo.inizio, telo.fine);
       if (ritagliato.length < 3) continue;
@@ -822,13 +822,39 @@ export function primitiveQuotaRettangolo(
  * Nome della forma in base ai segmenti quotati: 4 vertici con 2 quote =
  * rettangolo, con 3 = trapezio, con diagonali = rombo, ecc.
  */
+/**
+ * UN QUADRILATERO CON LE DIAGONALI È UN ROMBO?
+ *
+ * Solo se lo dicono le misure. Le diagonali si prendono soprattutto per
+ * controllare che una finestra sia in squadro, e fino a ieri bastava
+ * aggiungerle perché una finestra 100 × 200 andasse al taglio come un rombo
+ * da 2236 × 2236. È un rombo quando si conoscono soltanto le diagonali, o
+ * quando i lati quotati sono lunghi quanto vogliono loro — tutti uguali alla
+ * mezza ipotenusa delle due — e le due diagonali sono diverse: uguali, sono
+ * quelle di un quadrato, che si taglia come un quadrato.
+ */
+function eRombo(q: QuotaPoligono): boolean {
+  const n = q.punti.length;
+  const segs = segmentiPoligono(q);
+  const valori = (lati: boolean) =>
+    segs
+      .filter((s) => segmentoELato(s, n) === lati && s.valore !== null && s.valore > 0)
+      .map((s) => s.valore!);
+  const lati = valori(true);
+  if (lati.length === 0) return true;
+  const d = valori(false);
+  if (d.length < 2 || Math.abs(d[0] - d[1]) <= Math.max(d[0], d[1]) * 0.02) return false;
+  const lato = Math.hypot(d[0], d[1]) / 2;
+  return lati.every((v) => Math.abs(v - lato) <= lato * 0.02);
+}
+
 export function nomeFormaPoligono(q: QuotaPoligono): string {
   const segs = segmentiPoligono(q);
   const n = q.punti.length;
   const lati = segs.filter((s) => segmentoELato(s, n)).length;
   const diagonali = segs.length - lati;
   if (n === 4) {
-    if (diagonali > 0) return 'Rombo';
+    if (diagonali > 0 && eRombo(q)) return 'Rombo';
     if (lati <= 2) return 'Rettangolo';
     if (lati === 3) return 'Trapezio';
     return 'Quadrilatero';
@@ -997,7 +1023,7 @@ export function posizioneEtichettaPoligono(q: QuotaPoligono): Punto {
 
 export function etichettaPoligono(q: QuotaPoligono): string {
   const nome = nomeFormaPoligono(q);
-  const valori = segmentiPoligono(q).map((s) => (s.valore === null ? '?' : formattaNumero(s.valore)));
+  const valori = segmentiPoligono(q).map((s) => (s.valore === null ? '?' : formattaNumero(s.valore, q.unita)));
   const testo = `${nome} ${valori.join('/')} ${q.unita}`;
   return q.stato === 'stimata' ? `≈ ${testo}` : testo;
 }

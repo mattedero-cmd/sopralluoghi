@@ -28,7 +28,7 @@ const NOME_CATENA: Record<'serie' | 'parallelo' | 'progressiva', string> = {
  */
 export function rigaMisuraTecnica(a: QuotaTecnica): RigaTecnica | null {
   if (!a.partePerimetro) return null;
-  const f = (v: number | null) => (v === null ? '?' : formattaNumero(v));
+  const f = (v: number | null) => (v === null ? '?' : formattaNumero(v, a.unita));
   const stato: StatoMisura = a.valoreAuto === false ? 'reale' : 'stimata';
   switch (a.sottotipo) {
     case 'serie':
@@ -41,7 +41,7 @@ export function rigaMisuraTecnica(a: QuotaTecnica): RigaTecnica | null {
         a.sottotipo === 'serie' && a.mostraTotale
           ? ` — Tot. ${
               a.quote.every((q) => q.valore != null)
-                ? formattaNumero(a.quote.reduce((acc, q) => acc + (q.valore ?? 0), 0))
+                ? f(a.quote.reduce((acc, q) => acc + (q.valore ?? 0), 0))
                 : '?'
             }`
           : '';
@@ -88,7 +88,7 @@ export function rigaMisuraForma(f: Forma, foto: CalibFoto): RigaTecnica | null {
   const unita = unitaFoto(foto);
   const calibrata = haCalibrazione(foto);
   const m = (p1: Punto, p2: Punto) => misuraSegmento(p1, p2, foto, unita);
-  const n = (v: number | null) => (v === null ? '?' : formattaNumero(v));
+  const n = (v: number | null) => (v === null ? '?' : formattaNumero(v, unita));
   let reale = '—';
   if (calibrata) {
     if (f.forma === 'linea' && f.punti.length >= 2) {
@@ -117,7 +117,7 @@ export function rigaMisuraForma(f: Forma, foto: CalibFoto): RigaTecnica | null {
         }
         per += v;
       }
-      if (ok) reale = `perim. ${formattaNumero(Math.round(per * 100) / 100)} ${unita}`;
+      if (ok) reale = `perim. ${n(per)} ${unita}`;
     }
   }
   return { forma: nome, reale, stato: calibrata ? 'stimata' : 'reale' };

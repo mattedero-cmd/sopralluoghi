@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Punto } from '../db/types';
+import type { Punto, Unita } from '../db/types';
 import { Icona } from './Icona';
 import { CampoNumero } from './CampoNumero';
 import { applicaOmografia, omografiaSagoma, type Omografia } from '../geometry/omografia';
@@ -66,7 +66,7 @@ export interface FormaDaPannellizzare {
    */
   verticiTaglio?: Punto[] | null;
   /** etichetta dell'unità, per i testi (mm, cm, m) */
-  unita: string;
+  unita: Unita;
   /**
    * Larghezza utile del supporto: nessun pannello può superarla. Quando si
    * conosce è lei a decidere quanti teli servono.
@@ -556,7 +556,7 @@ export function AmbientePannelli({
       const u = (p.vistaInizio + p.vistaFine) / 2;
       const b = bordiSagoma(sagoma, pann.asse, u) ?? { da: 0, a: trasversale };
       const c = puntoSchermo(u, b.da + (b.a - b.da) * altezzaTesto);
-      const testo = `${p.indice}  ·  ${formattaNumero(arrotonda(p.larghezza))} ${forma.unita}`;
+      const testo = `${p.indice}  ·  ${formattaNumero(arrotonda(p.larghezza), forma.unita)} ${forma.unita}`;
       ctx.lineWidth = Math.max(2, dim * 0.24);
       ctx.strokeStyle = 'rgba(0,0,0,0.75)';
       ctx.strokeText(testo, c.x, c.y);
@@ -730,18 +730,18 @@ export function AmbientePannelli({
               <strong>{numero}</strong> {numero === 1 ? 'pannello' : 'pannelli'}
             </span>
             <span>
-              vetro {formattaNumero(arrotonda(L))} × {formattaNumero(arrotonda(A))} {unita}
+              vetro {formattaNumero(arrotonda(L), unita)} × {formattaNumero(arrotonda(A), unita)} {unita}
             </span>
             {conAbbondanze && (
               <span>
-                abbondanze {formattaNumero(arrotonda(abb.sinistra))} sx ·{' '}
-                {formattaNumero(arrotonda(abb.destra))} dx · {formattaNumero(arrotonda(abb.sopra))}{' '}
-                sopra · {formattaNumero(arrotonda(abb.sotto))} sotto
+                abbondanze {formattaNumero(arrotonda(abb.sinistra), unita)} sx ·{' '}
+                {formattaNumero(arrotonda(abb.destra), unita)} dx · {formattaNumero(arrotonda(abb.sopra), unita)}{' '}
+                sopra · {formattaNumero(arrotonda(abb.sotto), unita)} sotto
               </span>
             )}
             {materialeInPiu > 0 && (
               <span>
-                +{formattaNumero(arrotonda(materialeInPiu))} {unita} di sormonto
+                +{formattaNumero(arrotonda(materialeInPiu), unita)} {unita} di sormonto
               </span>
             )}
           </div>
@@ -749,7 +749,7 @@ export function AmbientePannelli({
           {troppoLarghi.length > 0 && (
             <div className="ap-avviso">
               {troppoLarghi.length === 1 ? 'Un pannello supera' : `${troppoLarghi.length} pannelli superano`}{' '}
-              la larghezza utile ({formattaNumero(arrotonda(massimo))} {unita}): non entrerebbero nel
+              la larghezza utile ({formattaNumero(arrotonda(massimo), unita)} {unita}): non entrerebbero nel
               supporto.
             </div>
           )}
@@ -905,7 +905,7 @@ export function AmbientePannelli({
           <div className="ap-elenco">
             {pannelli.map((p, i) => {
               const m = misureTeli[i];
-              const n = (v: number) => formattaNumero(arrotonda(v));
+              const n = (v: number) => formattaNumero(arrotonda(v), unita);
               // sull'asse di divisione il telo ha una misura sola; di traverso
               // ne ha due quando la sagoma è obliqua, una per capo
               const trasverso = m.dritto ? n(m.h1) : `${n(m.h1)} | ${n(m.h2)}`;
@@ -926,8 +926,8 @@ export function AmbientePannelli({
           </div>
           <p className="nest-sub">
             Si divide il <strong>vetro</strong>: la giunzione cade dove la vedi cadere. Le misure
-            dei pezzi comprendono il sormonto — {formattaNumero(arrotonda(sb.inizio))} +{' '}
-            {formattaNumero(arrotonda(sb.fine))} {unita} attorno a ogni giunzione — e, sui teli di
+            dei pezzi comprendono il sormonto — {formattaNumero(arrotonda(sb.inizio), unita)} +{' '}
+            {formattaNumero(arrotonda(sb.fine), unita)} {unita} attorno a ogni giunzione — e, sui teli di
             bordo, l’abbondanza di quel lato.{' '}
             {conAbbondanze
               ? 'Il filetto verde tratteggiato è il contorno di ogni pezzo, abbondanze comprese.'
@@ -965,13 +965,13 @@ function sceltaTotale(asse: AssePannelli, larghezza: number, altezza: number): n
 }
 
 /** 1 cm, nell'unità di chi chiama */
-function sormontoIniziale(unita: string): number {
+function sormontoIniziale(unita: Unita): number {
   if (unita === 'mm') return 10;
   if (unita === 'm') return 0.01;
   return 1;
 }
 
-const arrotonda = (v: number) => Math.round(v * 100) / 100;
+const arrotonda = (v: number) => Math.round(v * 1000) / 1000;
 
 /** distanza di un punto da un segmento, in pixel di schermo */
 function distanzaDaSegmento(p: Punto, a: Punto, b: Punto): number {

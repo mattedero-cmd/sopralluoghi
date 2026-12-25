@@ -16,10 +16,9 @@ import type { Content, TDocumentDefinitions } from 'pdfmake/interfaces';
 import { db } from '../db/db';
 import type { Annotazione, Cartella, Foto, Progetto, Punto, Quota, QuotaPoligono, StatoMisura } from '../db/types';
 import { abbondanzaTotale, segmentiPoligono, segmentoELato } from '../db/types';
-import { abbondanzaDelLato, latiDiTaglio } from '../geometry/abbondanze';
-import { sagomaPoligonoQuotato, sagomaTaglioPoligono } from '../geometry/poligonoQuotato';
+import { abbondanzaDelLato, diagonaliRomboTaglio } from '../geometry/abbondanze';
 import { nomeFormaPoligono, simboliPoligono, versiSegmento } from '../geometry/primitive';
-import { pannelliDellaForma } from '../geometry/formaQuadrilatera';
+import { contornoTaglioQuad, pannelliDellaForma, tagliDelleQuote } from '../geometry/formaQuadrilatera';
 import {
   codiceCompletoForma,
   codiceLocaleForma,
@@ -632,6 +631,7 @@ export async function generaReportCartella(
     for (const c of figlie(id)) await raccogli(c.id);
   };
   await raccogli(radice.id);
+  ctx.incluse = new Set(tutteFoto.map((f) => f.id));
 
   if (tutteFoto.length === 0) {
     throw new Error('La cartella non contiene foto da inserire nel report.');
@@ -848,7 +848,7 @@ interface RigaMisura {
    * vera, che il nesting usa per incastrare i pezzi invece di affiancare gli
    * ingombri. Nel PDF non si stampa: lì contano le misure vere della forma.
    */
-  taglioMm?: { larghezza: number; altezza: number; sagoma?: SagomaTaglio };
+  taglioMm?: { larghezza: number; altezza: number; sagoma?: SagomaTaglio; stimato?: boolean };
   /**
    * TELI di una forma pannellizzata, in millimetri di taglio. Quando ci sono,
    * nella distinta vanno loro e non la forma intera: è quello che si taglia.
@@ -880,14 +880,14 @@ function testoTeli(
   unita: Quota['unita']
 ): string | undefined {
   if (!pannelli || pannelli.length < 2) return undefined;
-  const misura = (v: number) => formattaNumero(Math.round(daMillimetri(v, unita) * 100) / 100);
+  const misura = (v: number) => formattaNumero(daMillimetri(v, unita), unita);
   const elenco = pannelli
     .map(
       (t) =>
         `${codice ? codicePannello(codice, t.indice - 1) : `${t.indice}`} ${misura(t.larghezza)}×${misura(t.altezza)}`
     )
     .join(' · ');
-  return `${pannelli.length} teli · ${elenco} ${unita} · sormonto ${formattaNumero(sormonto)} ${unita}`;
+  return `${pannelli.length} teli · ${elenco} ${unita} · sormonto ${formattaNumero(sormonto, unita)} ${unita}`;
 }
 
 /** Converte un'area da (unità lineari)² a m² */
@@ -919,21 +919,10 @@ function dettaglioAbb(
   return parti.length ? `${simbolo}: ${parti.join(', ')}` : '';
 }
 
-/**
- * IL CONTORNO DEL PEZZO DA TAGLIARE di una polilinea, quando si sa ricavare.
- * È lo stesso che finisce nella distinta e sulla macchina: misurando i suoi
- * lati il foglio dice le misure vere anche dove un gradino rientra, dove la
- * somma delle abbondanze direbbe il contrario.
- */
-function contornoDiTaglio(q: QuotaPoligono, f: Foto): Array<[number, number]> | null {
-  if (q.punti.length < 5) return null;
-  return sagomaTaglioPoligono(q, sagomaPoligonoQuotato(q, f, false));
-}
-
 /** Misure (lati, taglio, perimetro, angoli, area) di un poligono, dalla forma
  *  ORIGINALE: condivise da tutte le istanze della famiglia (fonte unica). */
 function dettaglioPoligono(formaMis: QuotaPoligono, fotoMis: Foto): Partial<RigaMisura> {
-  const n = (v: number | null) => (v === null ? '?' : formattaNumero(v));
+  const n = (v: number | null) => (v === null ? '?' : formattaNumero(v, formaMis.unita));
   const simboli = simboliPoligono(formaMis);
   const segs = segmentiPoligono(formaMis);
   const out: Partial<RigaMisura> = {
@@ -948,26 +937,34 @@ function dettaglioPoligono(formaMis: QuotaPoligono, fotoMis: Foto): Partial<Riga
    * Un lato spostato in fuori allunga i suoi vicini esattamente come
    * un'abbondanza scritta sulla loro quota, e il foglio che va in cantiere
    * deve dire la stessa misura che taglia la macchina: la calcola
-   * `latiDiTaglio`, lo stesso che la mette nella distinta.
+   * `tagliDelleQuote`, dallo stesso contorno che va nella distinta.
    */
-  const tagli = latiDiTaglio(formaMis, contornoDiTaglio(formaMis, fotoMis));
+  const tagli = tagliDelleQuote(formaMis, fotoMis);
   const abbTot = lati.reduce(
     (acc, { s }) => acc + Math.max(abbondanzaTotale(s), abbondanzaDelLato(formaMis, s)),
     0
   );
+  // UN ROMBO non ha lati quotati, ha le diagonali: l'abbondanza attorno lo
+  // ingrandisce, e il foglio deve dire le diagonali che si tagliano davvero
+  const giroRombo = nVert === 4 && lati.length === 0 ? Math.max(0, formaMis.abbPerimetro ?? 0) : 0;
+  if (giroRombo > 0 && segs.length === 2 && segs.every((s) => (s.valore ?? 0) > 0)) {
+    const d = diagonaliRomboTaglio(formaMis, segs.map((s) => s.valore! + abbondanzaTotale(s)));
+    out.taglio = `${d.map((v, i) => `${simboli[i]} ${n(v)}`).join(' · ')} ${formaMis.unita}`;
+    out.abbondanze = `+${n(giroRombo)} tutt'intorno`;
+  }
   if (abbTot > 0) {
     out.taglio = `${lati
-      .map(({ i }) => `${simboli[i]} ${tagli[i] === null ? '?' : formattaNumero(tagli[i]!)}`)
+      .map(({ i }) => `${simboli[i]} ${n(tagli[i])}`)
       .join(' · ')} ${formaMis.unita}`;
     const giro = formaMis.abbPerimetro ?? 0;
     const voci: string[] = [];
-    if (giro > 0) voci.push(`+${formattaNumero(giro)} tutt'intorno`);
+    if (giro > 0) voci.push(`+${n(giro)} tutt'intorno`);
     for (const { s, i } of lati) {
       const parti: string[] = [];
       const suo = s.abbLato;
       // il lato che non segue il giro lo si dice, anche quando va a filo
       if (suo !== undefined && suo !== giro) {
-        parti.push(suo > 0 ? `+${formattaNumero(suo)} in fuori` : 'a filo');
+        parti.push(suo > 0 ? `+${n(suo)} in fuori` : 'a filo');
       }
       const sulla = dettaglioAbb(
         '',
@@ -979,6 +976,8 @@ function dettaglioPoligono(formaMis: QuotaPoligono, fotoMis: Foto): Partial<Riga
       if (sulla) parti.push(sulla.replace(/^:\s*/, ''));
       if (parti.length) voci.push(`${simboli[i]}: ${parti.join(', ')}`);
     }
+    // chi rifà la somma a mente deve sapere perché non torna
+    if (contornoTaglioQuad(formaMis)) voci.push('(misure al bordo del pezzo: i lati obliqui continuano)');
     out.abbondanze = voci.join('   ');
   }
   // l'ingombro di taglio segue la stessa fonte della misura: l'originale
@@ -987,7 +986,7 @@ function dettaglioPoligono(formaMis: QuotaPoligono, fotoMis: Foto): Partial<Riga
   // l'elenco dei teli lo scrive chi conosce il codice della riga: vedi
   // righeMisureFoto, che chiama testoTeli sui due rami
   const perimetro = perimetroReale(formaMis);
-  if (perimetro !== null) out.perimetro = `perim. ${formattaNumero(perimetro)} ${formaMis.unita}`;
+  if (perimetro !== null) out.perimetro = `perim. ${n(perimetro)} ${formaMis.unita}`;
   const angoli = angoliTriangolo(formaMis);
   if (angoli) {
     const lett = ['α', 'β', 'γ'];
@@ -1042,18 +1041,18 @@ function righeMisureFoto(
     } else if (a.tipo === 'quotaRaggio') {
       const diam = a.modo === 'diametro' ? a.valore : a.valore === null ? null : a.valore * 2;
       const ragg = a.modo === 'diametro' ? (a.valore === null ? null : a.valore / 2) : a.valore;
-      const f = (v: number | null) => (v === null ? '?' : formattaNumero(v));
+      const f = (v: number | null) => (v === null ? '?' : formattaNumero(v, a.unita));
       const circ = diam === null ? null : Math.round(Math.PI * diam * 10) / 10;
       const margine = a.margine ?? 0;
       const riga: RigaMisura = {
         forma: a.nota ? `Cerchio (${a.nota})` : 'Cerchio',
         reale: `D ${f(diam)} · r ${f(ragg)} ${a.unita}`,
-        perimetro: circ === null ? undefined : `circonf. ${formattaNumero(circ)} ${a.unita}`,
+        perimetro: circ === null ? undefined : `circonf. ${f(circ)} ${a.unita}`,
         stato: a.stato
       };
       if (margine > 0 && diam !== null) {
-        riga.taglio = `D ${formattaNumero(diam + 2 * margine)} ${a.unita}`;
-        riga.abbondanze = `+${formattaNumero(margine)} tutt'intorno`;
+        riga.taglio = `D ${f(diam + 2 * margine)} ${a.unita}`;
+        riga.abbondanze = `+${f(margine)} tutt'intorno`;
       }
       // area del cerchio = π r² dalla misura reale
       riga.pezzo = true;
@@ -1067,7 +1066,7 @@ function righeMisureFoto(
       metti(riga);
     } else if (a.tipo === 'quotaRett') {
       const m = misureElemento(a);
-      const n = (v: number | null) => (v === null ? '?' : formattaNumero(v));
+      const n = (v: number | null) => (v === null ? '?' : formattaNumero(v, a.unita));
       const nome =
         m.forma === 'rettangolo' ? 'Rettangolo' : m.forma === 'trapezio' ? 'Trapezio' : 'Quadrilatero';
       let reale: string;
@@ -1080,14 +1079,14 @@ function righeMisureFoto(
       // avere è quella perimetrale, e si scrive come quella del cerchio
       const giroR = a.abbPerimetro ?? 0;
       if (giroR > 0) {
-        const piu = (v: number | null) => (v === null ? '?' : formattaNumero(v + 2 * giroR));
+        const piu = (v: number | null) => (v === null ? '?' : n(v + 2 * giroR));
         rigaR.taglio =
           m.forma === 'rettangolo'
             ? `b ${piu(m.baseSup)} · h ${piu(m.latoSx)} ${a.unita}`
             : m.forma === 'trapezio'
               ? `B ${piu(m.baseSup)} · b ${piu(m.baseInf)} · h ${piu(m.latoSx)} ${a.unita}`
               : `${piu(m.baseSup)} · ${piu(m.latoDx)} · ${piu(m.baseInf)} · ${piu(m.latoSx)} ${a.unita}`;
-        rigaR.abbondanze = `+${formattaNumero(giroR)} tutt'intorno`;
+        rigaR.abbondanze = `+${n(giroR)} tutt'intorno`;
       }
       rigaR.taglioMm = ingombroTaglio(a, foto) ?? undefined;
       rigaR.pannelli = pannelliTaglio(a, foto) ?? undefined;
@@ -1494,7 +1493,7 @@ function sezioneFoto(
       const sommaU = sommaCatenaInUnita(c);
       if (sommaU !== null) {
         out.push({
-          text: `Catena di ${c.quote.length} quote — totale: ${formattaNumero(sommaU)} ${c.unita}${
+          text: `Catena di ${c.quote.length} quote — totale: ${formattaNumero(sommaU, c.unita)} ${c.unita}${
             c.completa ? '' : ' (parziale: alcune quote sono senza valore)'
           }`,
           style: 'corpo',
@@ -1548,7 +1547,7 @@ function tabellaRiassuntiva(
           { text: f.didascalia || `Foto ${indice + 1}`, fontSize: 8.5, color: GRIGIO_CHIARO },
           { text: `Catena (${c.quote.length})`, style: 'tdForma', italics: true },
           {
-            text: `${formattaNumero(sommaU)} ${c.unita}${c.completa ? '' : ' (parziale)'}`,
+            text: `${formattaNumero(sommaU, c.unita)} ${c.unita}${c.completa ? '' : ' (parziale)'}`,
             bold: true,
             fontSize: 10
           },
@@ -1828,7 +1827,7 @@ export async function pezziDaProgetto(progettoId: string): Promise<PezzoDaMisura
       const quantita = Math.max(1, Math.round(r.quantita ?? 1));
       // stesso identificativo del report: prima il codice, poi la forma,
       // come nelle due colonne della distinta di taglio
-      const nome = [r.codice, r.forma].filter(Boolean).join(' ');
+      const nome = [r.codice, r.forma, r.taglioMm.stimato ? '≈' : ''].filter(Boolean).join(' ');
       // una forma divisa in teli entra nel piano di taglio come i suoi teli:
       // la parete intera non starebbe in nessuna bobina
       if (r.pannelli && r.pannelli.length > 1) {
@@ -1857,6 +1856,7 @@ export async function pezziDaProgetto(progettoId: string): Promise<PezzoDaMisura
         quantita,
         conAbbondanze: !!r.abbondanze,
         sagoma: r.taglioMm.sagoma,
+        ...(r.taglioMm.stimato ? { stimato: true } : {}),
         ...(r.materialeId ? { materialeId: r.materialeId } : {})
       });
     }

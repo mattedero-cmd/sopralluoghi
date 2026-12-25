@@ -143,8 +143,12 @@ export function distanzaReale(
   return null;
 }
 
-/** Arrotondamento adattivo: più cifre per i valori piccoli */
-export function arrotondaMisura(v: number): number {
+/**
+ * Arrotondamento adattivo: più cifre per i valori piccoli. In metri si tiene
+ * sempre il millimetro — al centesimo di metro è un centimetro di pellicola.
+ */
+export function arrotondaMisura(v: number, unita?: Unita): number {
+  if (unita === 'm') return Math.round(v * 1000) / 1000;
   if (v >= 100) return Math.round(v * 10) / 10;
   return Math.round(v * 100) / 100;
 }
@@ -171,13 +175,13 @@ export function valoreAutomatico(a: Annotazione, foto: CalibrazioneFoto): number
       const estremo = somma(a.p1, scalaPunto(d, dot(sottrai(a.p2, a.p1), d)));
       const m = distanzaReale(foto, a.p1, estremo);
       if (!m) return null;
-      return arrotondaMisura(daMillimetri(inMillimetri(m.valore, m.unita), a.unita));
+      return arrotondaMisura(daMillimetri(inMillimetri(m.valore, m.unita), a.unita), a.unita);
     }
     case 'quotaRaggio': {
       const m = distanzaReale(foto, a.centro, a.bordo);
       if (!m) return null;
       const fattore = a.modo === 'diametro' ? 2 : 1;
-      return arrotondaMisura(daMillimetri(inMillimetri(m.valore * fattore, m.unita), a.unita));
+      return arrotondaMisura(daMillimetri(inMillimetri(m.valore * fattore, m.unita), a.unita), a.unita);
     }
     case 'quotaAngolo': {
       // con il piano di riferimento l'angolo è misurato sul piano
@@ -213,8 +217,8 @@ export function misureRettangolo(
   const h = distanzaReale(foto, altoSx, bassoSx);
   if (!b || !h) return null;
   return {
-    base: arrotondaMisura(daMillimetri(inMillimetri(b.valore, b.unita), unita)),
-    altezza: arrotondaMisura(daMillimetri(inMillimetri(h.valore, h.unita), unita))
+    base: arrotondaMisura(daMillimetri(inMillimetri(b.valore, b.unita), unita), unita),
+    altezza: arrotondaMisura(daMillimetri(inMillimetri(h.valore, h.unita), unita), unita)
   };
 }
 
@@ -250,7 +254,7 @@ export function applicaValoriAuto(annotazioni: Annotazione[], foto: Calibrazione
         if (!da || !ad) return s;
         const m = distanzaReale(foto, da, ad);
         if (!m) return s;
-        return { ...s, valore: arrotondaMisura(daMillimetri(inMillimetri(m.valore, m.unita), a.unita)) };
+        return { ...s, valore: arrotondaMisura(daMillimetri(inMillimetri(m.valore, m.unita), a.unita), a.unita) };
       });
       if (nuovi.every((s, i) => s.valore === segs[i].valore)) return a;
       // se ci sono quote manuali il poligono resta in regime misto (valoreAuto invariato)
@@ -318,7 +322,7 @@ export function misureElemento(q: QuotaRettangolo): MisureElemento {
   const sxPx = distanza(aSx, bSx);
   const dxPx = distanza(aDx, bDx);
   const proporziona = (rif: number | null, pxRif: number, px: number): number | null =>
-    rif === null || pxRif < 1e-6 ? null : arrotondaMisura((rif * px) / pxRif);
+    rif === null || pxRif < 1e-6 ? null : arrotondaMisura((rif * px) / pxRif, q.unita);
   return {
     forma: classificaForma([aSx, aDx, bDx, bSx]),
     baseSup: q.valoreBase,
@@ -367,7 +371,7 @@ export function misuraSegmento(
 ): number | null {
   const m = distanzaReale(foto, p1, p2);
   if (!m) return null;
-  return arrotondaMisura(daMillimetri(inMillimetri(m.valore, m.unita), unita));
+  return arrotondaMisura(daMillimetri(inMillimetri(m.valore, m.unita), unita), unita);
 }
 
 export function misurePoligono(
@@ -380,7 +384,7 @@ export function misurePoligono(
   return punti.map((p, i) => {
     const succ = punti[(i + 1) % punti.length];
     const m = distanzaReale(foto, p, succ);
-    return m ? arrotondaMisura(daMillimetri(inMillimetri(m.valore, m.unita), unita)) : null;
+    return m ? arrotondaMisura(daMillimetri(inMillimetri(m.valore, m.unita), unita), unita) : null;
   });
 }
 
@@ -414,6 +418,12 @@ export function perimetroReale(q: QuotaPoligono): number | null {
   }
   const quotati = lati.filter((l) => l.val !== null);
   if (quotati.length === 0) return null;
+  // UN RETTANGOLO: base e altezza, e basta. Il perimetro è 2·(b+h), qualunque
+  // cosa faccia la prospettiva della foto ai due lati non quotati
+  if (n === 4 && quotati.length === 2) {
+    const [i, j] = [lati.indexOf(quotati[0]), lati.indexOf(quotati[1])];
+    if ((j - i) % 2 === 1) return arrotondaMisura(2 * (quotati[0].val! + quotati[1].val!), q.unita);
+  }
   let tot = 0;
   for (const l of lati) {
     if (l.val !== null) {
@@ -433,7 +443,7 @@ export function perimetroReale(q: QuotaPoligono): number | null {
     }
     tot += ref.px > 0 ? (ref.val as number) * (l.px / ref.px) : (ref.val as number);
   }
-  return arrotondaMisura(tot);
+  return arrotondaMisura(tot, q.unita);
 }
 
 // ---------------------------------------------------------------------------
@@ -606,5 +616,5 @@ export function perimetroPoligono(q: QuotaPoligono): number | null {
     .filter((s) => segmentoELato(s, n) && s.valore !== null)
     .map((s) => s.valore as number);
   if (noti.length === 0) return null;
-  return arrotondaMisura(noti.reduce((s, l) => s + l, 0));
+  return arrotondaMisura(noti.reduce((s, l) => s + l, 0), q.unita);
 }

@@ -184,14 +184,14 @@ export function PreventivoPage({ id }: { id: string }) {
         const nVert = a.punti.length;
         const dim = segmentiPoligono(a)
           .filter((s) => segmentoELato(s, nVert))
-          .map((s) => (s.valore === null ? '?' : formattaNumero(s.valore)))
+          .map((s) => (s.valore === null ? '?' : formattaNumero(s.valore, a.unita)))
           .join(' × ');
         const area = areaReale(a, foto);
         const perim = perimetroReale(a);
         const mis = area
           ? `${formattaNumero(area.m2)} m²/cad.`
           : perim !== null
-            ? `perim. ${formattaNumero(perim)} ${a.unita}`
+            ? `perim. ${formattaNumero(perim, a.unita)} ${a.unita}`
             : '';
         const dettaglio = [dim ? `${dim} ${a.unita}` : '', mis].filter(Boolean).join(' · ');
         const descr = `${nomeFoto} —${codice} ${nomeFormaPoligono(a)}${dettaglio ? ` · ${dettaglio}` : ''}`.replace(
@@ -204,7 +204,7 @@ export function PreventivoPage({ id }: { id: string }) {
           (inMillimetri(a.valoreBase, a.unita) / 1000) * (inMillimetri(a.valoreAltezza, a.unita) / 1000);
         nuove.push({
           id: nuovoId(),
-          descrizione: `${nomeFoto} — elemento ${a.etichetta ?? ''} ${formattaNumero(a.valoreBase)} × ${formattaNumero(a.valoreAltezza)} ${a.unita}`.replace(/\s+/g, ' '),
+          descrizione: `${nomeFoto} — elemento ${a.etichetta ?? ''} ${formattaNumero(a.valoreBase, a.unita)} × ${formattaNumero(a.valoreAltezza, a.unita)} ${a.unita}`.replace(/\s+/g, ' '),
           quantita: arr2(areaMq),
           unita: 'm²',
           prezzoUnitario: 0

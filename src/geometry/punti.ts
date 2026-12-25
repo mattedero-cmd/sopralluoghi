@@ -80,10 +80,25 @@ export function ordinaQuad(pts: Punto[]): [Punto, Punto, Punto, Punto] {
   const s = pts
     .slice(0, 4)
     .sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
-  // l'ordine angolare in coordinate y-verso-il-basso è già orario; si
-  // ruota per partire dall'angolo in alto a sinistra (min x+y)
+  /**
+   * L'ordine angolare in coordinate y-verso-il-basso è già orario: resta da
+   * scegliere da quale dei quattro partire. Non «il più vicino all'angolo in
+   * alto a sinistra» (min x+y): su una falda ripida che sale a destra —
+   * base 60, alta 50 da una parte e 150 dall'altra — quello è lo spigolo in
+   * alto a DESTRA, e la finestra si leggeva coricata: base per altezza, e un
+   * trapezio al posto di una falda. Si sceglie la partenza per cui il lato
+   * di sopra e quello di sotto corrono più in orizzontale, e i fianchi più
+   * in verticale; a parità (un quadrato in punta) vale la vecchia regola.
+   */
+  const dritto = (k: number) => {
+    const [as, ad, bd, bs] = [s[k % 4], s[(k + 1) % 4], s[(k + 2) % 4], s[(k + 3) % 4]];
+    return ad.x - as.x + (bd.x - bs.x) + (bd.y - ad.y) + (bs.y - as.y);
+  };
   let k = 0;
-  for (let i = 1; i < 4; i++) if (s[i].x + s[i].y < s[k].x + s[k].y) k = i;
+  for (let i = 1; i < 4; i++) {
+    const d = dritto(i) - dritto(k);
+    if (d > 1e-6 || (d > -1e-6 && s[i].x + s[i].y < s[k].x + s[k].y)) k = i;
+  }
   return [s[k % 4], s[(k + 1) % 4], s[(k + 2) % 4], s[(k + 3) % 4]];
 }
 

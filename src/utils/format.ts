@@ -10,14 +10,19 @@ export function daMillimetri(mm: number, unita: Unita): number {
   return mm / FATTORE_MM[unita];
 }
 
-/** Formato numerico italiano, senza zeri inutili (max 2 decimali) */
-export function formattaNumero(v: number): string {
-  return v.toLocaleString('it-IT', { maximumFractionDigits: 2 });
+/**
+ * Formato numerico italiano, senza zeri inutili: due decimali, TRE se è una
+ * misura in metri. Con due decimali per tutti, 1,234 m diventava «1,23 m»
+ * sulla foto e nel PDF: i millimetri, che in metri stanno al terzo decimale,
+ * sparivano proprio dal foglio che si porta in laboratorio.
+ */
+export function formattaNumero(v: number, unita?: Unita): string {
+  return v.toLocaleString('it-IT', { maximumFractionDigits: unita === 'm' ? 3 : 2 });
 }
 
 export function formattaMisura(valore: number | null, unita: Unita): string {
   if (valore === null) return '—';
-  return `${formattaNumero(valore)} ${unita}`;
+  return `${formattaNumero(valore, unita)} ${unita}`;
 }
 
 export function formattaData(timestamp: number): string {

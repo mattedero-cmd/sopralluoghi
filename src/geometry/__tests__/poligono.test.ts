@@ -35,7 +35,8 @@ describe('nomenclatura poligono con diagonali', () => {
       { da: 0, a: 2, valore: 220 }, // diagonale → D (più lunga)
       { da: 1, a: 3, valore: 210 } // diagonale → d
     ]);
-    expect(nomeFormaPoligono(q)).toBe('Rombo');
+    // le diagonali servono a controllare la squadra: la finestra resta quella
+    expect(nomeFormaPoligono(q)).toBe('Rettangolo');
     const s = simboliPoligono(q);
     expect(s[0]).toBe('b');
     expect(s[1]).toBe('h');

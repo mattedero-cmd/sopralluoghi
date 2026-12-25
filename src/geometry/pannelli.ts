@@ -251,12 +251,37 @@ export function numeroMinimo(
  * tiene quello che avanza. A «uguali» tutti i pannelli hanno la stessa misura
  * di taglio, sormonti compresi.
  */
+/** la larghezza di taglio del telo più largo, dividendo il vetro in parti uguali */
+function piuLargoInParti(
+  n: number,
+  totale: number,
+  sb: { inizio: number; fine: number },
+  ab: AbbondanzeTelo
+): number {
+  const passo = totale / n;
+  // i teli di bordo portano l'abbondanza al posto di mezzo sormonto
+  const bordo = Math.max(ab.inizio + sb.fine, sb.inizio + ab.fine);
+  return passo + (n > 2 ? Math.max(bordo, sb.inizio + sb.fine) : bordo);
+}
+
 export function giuntiAutomatici(totale: number, o: OpzioniGiunti): number[] {
   const s = Math.max(0, o.sormonto);
   const ab = o.abbondanze ?? SENZA_ABBONDANZE;
   const sb = sbordo({ sormonto: s, verso: o.verso });
   const n = Math.max(1, Math.round(o.numero ?? numeroMinimo(totale, o.massimo, s, ab)));
   if (n <= 1 || totale <= 0) return [];
+  /**
+   * IN PARTI UGUALI, MA CHE CI STIANO TUTTE. Il numero minimo si calcola sul
+   * materiale totale, la divisione si fa sul vetro: i teli di bordo hanno in
+   * più la loro abbondanza, e su una parete appena sotto il limite uscivano
+   * qualche millimetro — o centimetro — più larghi della bobina. Se il più
+   * largo non ci sta se ne fa uno in più. Un numero scelto a mano non si tocca.
+   */
+  let inParti = n;
+  if (o.numero == null && o.massimo && o.massimo > 0) {
+    while (inParti < 500 && piuLargoInParti(inParti, totale, sb, ab) > o.massimo + 1e-6) inParti++;
+    if (inParti === 500) inParti = n; // le abbondanze da sole non ci stanno: non è questione di teli
+  }
 
   const giunti: number[] = [];
   if (o.modo === 'fascia' && o.massimo && o.massimo > s) {
@@ -289,15 +314,25 @@ export function giuntiAutomatici(totale: number, o: OpzioniGiunti): number[] {
       g += passo;
       if (pieni.length > 500) sano = false;
     }
-    const ultimo = pieni[pieni.length - 1];
+    let ultimo = pieni[pieni.length - 1];
+    if (sano && ultimo !== undefined) {
+      // un telo di coda da mezzo millimetro non è un telo: sparirebbe, e il
+      // penultimo si ritroverebbe più largo della bobina. Gli si lascia il
+      // minimo che si può tagliare, e il penultimo si stringe di quel filo
+      const minimo = pannelloMinimo(totale) * 1.001;
+      if (totale - ultimo < minimo && totale - minimo > (pieni[pieni.length - 2] ?? 0) + minimo) {
+        ultimo = totale - minimo;
+        pieni[pieni.length - 1] = ultimo;
+      }
+    }
     if (sano && ultimo !== undefined && totale - ultimo <= coda) {
       return giuntiValidi(pieni, totale);
     }
-    for (let i = 1; i < n; i++) giunti.push((totale * i) / n);
+    for (let i = 1; i < inParti; i++) giunti.push((totale * i) / inParti);
   } else {
     // PARTI UGUALI SUL VETRO: è quello che si guarda. Le abbondanze rendono
     // poi diversi i teli di bordo, ed è giusto — la giunzione resta dov'era
-    for (let i = 1; i < n; i++) giunti.push((totale * i) / n);
+    for (let i = 1; i < inParti; i++) giunti.push((totale * i) / inParti);
   }
   return giuntiValidi(giunti, totale);
 }

@@ -18,6 +18,7 @@ import { misuraSegmento } from './calibrazione';
 import { misureElemento } from './calibrazione';
 import { nomeFormaPoligono, simboliPoligono } from './primitive';
 import {
+  contornoTaglioQuad,
   diagonaleQuadrilatero,
   formaQuadrilatera,
   latiQuadrilatero,
@@ -28,8 +29,10 @@ import {
   fasciaDiPoligono,
   misureDelRitaglio,
   sagomaSpeculare,
-  type FormaPezzo
+  type FormaPezzo,
+  type MisureForma
 } from './sagome';
+import { ordinaQuad } from './punti';
 import { sagomaPoligonoQuotato } from './poligonoQuotato';
 import { codicePannello } from './nomenclatura';
 import { inMillimetri } from '../utils/format';
@@ -52,6 +55,11 @@ export interface PezzoDaMisura {
   sagoma?: SagomaTaglio;
   /** il materiale della forma (preset del lavoro): l'essenza in cui va tagliato */
   materialeId?: string;
+  /**
+   * Una misura manca («?») e quel lato è stato preso dal DISEGNO, in
+   * proporzione: il pezzo c'è, ma prima di tagliarlo va misurato.
+   */
+  stimato?: boolean;
 }
 
 /** la forma con le sue misure, come la vuole il piano di taglio (mm) */
@@ -160,6 +168,14 @@ function ingombroDaQuote(q: QuotaPoligono): { larghezza: number; altezza: number
   // sopra/sotto e fianchi — non dal simbolo scritto. Così scambiare a mano i
   // nomi di base e altezza cambia la nomenclatura e non il pezzo da tagliare.
   if (n === 4 && forma !== 'Rombo') {
+    // ingombro e sagoma dalla STESSA ricostruzione, o il pezzo non conterrebbe
+    // la propria punta
+    const contorno = contornoTaglioQuad(q);
+    if (contorno) {
+      const xs = contorno.map((p) => p.x);
+      const ys = contorno.map((p) => p.y);
+      return { larghezza: Math.max(...xs) - Math.min(...xs), altezza: Math.max(...ys) - Math.min(...ys) };
+    }
     const f = formaQuadrilatera(q);
     if (f) return { larghezza: f.taglio.larghezza, altezza: f.taglio.altezza };
   }
@@ -213,6 +229,19 @@ function ingombroDaQuote(q: QuotaPoligono): { larghezza: number; altezza: number
     return { larghezza: Math.max(...larghezze), altezza: Math.max(...altezze) };
   }
   return null;
+}
+
+/** il trapezio isoscele col suo nome (B, b, altezza), quando il contorno lo è */
+function misureTrapezioIsoscele(c: Punto[]): MisureForma | null {
+  if (c.length !== 4) return null;
+  const [as, ad, bd, bs] = c;
+  const L = Math.max(ad.x, bd.x) - Math.min(as.x, bs.x);
+  const H = Math.max(bs.y, bd.y) - Math.min(as.y, ad.y);
+  const piane = Math.abs(as.y - ad.y) < H * 1e-6 && Math.abs(bs.y - bd.y) < H * 1e-6;
+  const [sx, dx] = [as.x - bs.x, bd.x - ad.x];
+  if (!piane || Math.abs(sx) < L * 1e-3 || Math.abs(sx - dx) > L * 1e-3) return null;
+  const [sopra, sotto] = [ad.x - as.x, bd.x - bs.x];
+  return { forma: 'trapezio', larghezza: Math.max(sopra, sotto), altezza: H, misura3: Math.min(sopra, sotto) };
 }
 
 /**
@@ -271,17 +300,39 @@ function sagomaDaQuote(
   if (n === 4) {
     const lati = latiQuadrilatero(a);
     if (!lati) return null;
+    // non è un rettangolo e ha delle abbondanze: si taglia il suo contorno
+    // gonfiato, lo stesso che si vede tratteggiato e che dividono i teli
+    const contorno = contornoTaglioQuad(a);
+    if (contorno) {
+      const m = misureTrapezioIsoscele(contorno) ?? misureDelRitaglio(contorno.map((p) => [p.x, p.y]));
+      return m?.forma ? { forma: m.forma, d1: m.larghezza, d2: m.altezza, d3: m.misura3, vertici: m.vertici } : null;
+    }
     // Le regole stanno tutte in `sagomaDaLati`: la falda, il trapezio
     // isoscele e il quadrilatero storto — la finestra fuori squadro, che
     // senza la diagonale non sarebbe determinata. Qui si passano le misure
     // DI TAGLIO, perché è il pezzo che si taglia.
     const quad = formaQuadrilatera(a)?.quad;
     const diagonale = quad ? diagonaleQuadrilatero(a, quad, lati, true) : null;
-    const m = sagomaDaLati(lati, diagonale?.valore ?? null, diagonale?.quotata ?? false);
+    const m = sagomaDaLati(lati, diagonale?.valore ?? null, diagonale?.quotata ?? false, {
+      unita: a.unita,
+      disegno: quad
+    });
     if (!m || !m.forma) return null;
     return { forma: m.forma, d1: m.larghezza, d2: m.altezza, d3: m.misura3, vertici: m.vertici };
   }
   return null;
+}
+
+/** base e altezza SCRITTE di un quadrilatero, ognuna `null` se nessuno dei suoi due lati è quotato */
+function latiScritti(q: QuotaPoligono): { larghezza: number | null; altezza: number | null } {
+  const quad = ordinaQuad(q.punti).map((p) => q.punti.indexOf(p));
+  const di = (coppie: Array<[number, number]>) => {
+    const valori = segmentiPoligono(q)
+      .filter((s) => coppie.some(([i, j]) => (s.da === quad[i] && s.a === quad[j]) || (s.da === quad[j] && s.a === quad[i])))
+      .map((s) => s.valore ?? 0);
+    return Math.max(0, ...valori) || null;
+  };
+  return { larghezza: di([[0, 1], [3, 2]]), altezza: di([[0, 3], [1, 2]]) };
 }
 
 /**
@@ -294,7 +345,7 @@ function sagomaDaQuote(
 export function ingombroTaglio(
   a: Annotazione,
   foto: CalibFoto
-): { larghezza: number; altezza: number; conAbbondanze: boolean; sagoma?: SagomaTaglio } | null {
+): { larghezza: number; altezza: number; conAbbondanze: boolean; sagoma?: SagomaTaglio; stimato?: boolean } | null {
   if (a.tipo === 'quotaRett') {
     const m = misureElemento(a);
     // di un trapezio o di un quadrilatero si prende l'ingombro: il lato
@@ -384,6 +435,13 @@ export function ingombroTaglio(
 
     const ing = ingombroPoligono(a.punti, segs, foto, a.unita);
     if (!ing) return null;
+    // UNA MISURA MANCA. Quella scritta resta quella scritta — la base da 100
+    // diventava 116 perché si misurava l'ingombro del disegno storto — e
+    // l'altra viene dal disegno: è una stima, e il pezzo lo porta scritto
+    const lati4 = a.punti.length === 4 ? latiScritti(a) : null;
+    if (lati4?.larghezza) ing.larghezza = lati4.larghezza;
+    if (lati4?.altezza) ing.altezza = lati4.altezza;
+    const stimato = segs.some((s) => s.valore === null) && segs.some((s) => s.valore !== null);
     // NIENTE QUOTE: l'ingombro lo dà la foto, e sopra ci si mette quel che si
     // sa delle abbondanze. Quelle sulla misura allungano i lati — quelle dei
     // lati orizzontali entrano nella larghezza, quelle dei verticali
@@ -406,7 +464,8 @@ export function ingombroTaglio(
     return {
       larghezza: mm(ing.larghezza + extraL, a.unita),
       altezza: mm(ing.altezza + extraA, a.unita),
-      conAbbondanze: extraL > 0 || extraA > 0
+      conAbbondanze: extraL > 0 || extraA > 0,
+      ...(stimato ? { stimato: true } : {})
     };
   }
 

@@ -81,7 +81,8 @@ import {
   abbondanzeZoppe,
   ePannellizzabile,
   formaDaDividere,
-  pannelliDellaForma
+  pannelliDellaForma,
+  tagliDelleQuote
 } from '../geometry/formaQuadrilatera';
 import { chiusuraAngoliRetti } from '../geometry/poligonoQuotato';
 import { normalizzaPannellizzazione, type AssePannelli } from '../geometry/pannelli';
@@ -1435,7 +1436,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
             const A = punti[s.da];
             const B = punti[s.a];
             if (!A || !B) return s;
-            return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px) };
+            return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px, poli.unita) };
           });
     // qualsiasi vincolo geometrico ATTIVO (angoli, parallelo, uguale lunghezza,
     // ecc.) impone il risolutore generale: il modello a chiusura semplice non
@@ -1521,7 +1522,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
     const A = poli.punti[seg.da];
     const B = poli.punti[seg.a];
     const px = pxPerUnita(foto, poli.unita);
-    const misura = px != null && A && B ? arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px) : seg.valore;
+    const misura = px != null && A && B ? arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px, poli.unita) : seg.valore;
     const nuovi = segs.map((s, i) =>
       i === indice ? { ...s, riferimento: true, valore: misura, manuale: undefined } : s
     );
@@ -1725,7 +1726,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
             const A = ass.punti[s.da];
             const B = ass.punti[s.a];
             if (!A || !B) return s;
-            return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px) };
+            return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px, poli.unita) };
           });
     const vincoliFinali =
       px != null ? rimisuraDistanze(vincoli, ass.punti, ass.oggetti, px, arrotondaMisura) : vincoli;
@@ -1782,7 +1783,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
       const A = punti[s.da];
       const B = punti[s.a];
       if (!A || !B) return s;
-      return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px) };
+      return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px, poli.unita) };
     });
   };
 
@@ -1868,7 +1869,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
             const A = r.punti[s.da];
             const B = r.punti[s.a];
             if (!A || !B) return s;
-            return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px) };
+            return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px, poli.unita) };
           })
         : undefined;
     const vincoliFinali =
@@ -1922,7 +1923,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
       const px = pxPerUnita(foto, poli.unita);
       const A = poli.punti[v0];
       const B = poli.punti[v];
-      const misura = px != null ? arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px) : null;
+      const misura = px != null ? arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px, poli.unita) : null;
       const segs = segmentiPoligono(poli);
       if (segs.some((s) => (s.da === v0 && s.a === v) || (s.da === v && s.a === v0))) {
         mostraToast('info', 'Questa diagonale è già quotata.');
@@ -2327,7 +2328,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
           const A = puntiNuovi[s.da];
           const B = puntiNuovi[s.a];
           if (!A || !B) return s;
-          return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px) };
+          return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px, poli.unita) };
         })
       : undefined;
     // il vincolo modificato prende il valore richiesto; le ALTRE quote di
@@ -6224,7 +6225,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
                         const A = r.punti[s.da];
                         const B = r.punti[s.a];
                         if (!A || !B) return s;
-                        return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px) };
+                        return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px, poli.unita) };
                       });
                       {
                         const ass = assestaOggetti(
@@ -6268,7 +6269,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
                         const A = r.punti[s.da];
                         const B = r.punti[s.a];
                         if (!A || !B) return s;
-                        return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px) };
+                        return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px, poli.unita) };
                       });
                       {
                         const ass = assestaOggetti(
@@ -6520,7 +6521,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
                         const B = poli.punti[seg.a];
                         const px = pxPerUnita(foto, poli.unita);
                         const misura =
-                          px != null && A && B ? arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px) : seg.valore;
+                          px != null && A && B ? arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px, poli.unita) : seg.valore;
                         aggiornaSeg({ riferimento: true, valore: misura, manuale: undefined });
                       }}
                       title="Quota di riferimento: misura soltanto, non comanda il disegno"
@@ -6594,6 +6595,20 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
                 eLato ? { valore: seg.abbLato, perimetro: poli.abbPerimetro } : undefined
               }
               abbDelPreset={haAbbondanzaDelPreset(poli, progetto?.preset)}
+              taglioVero={
+                eLato
+                  ? (valore, abbInizio, abbFine) =>
+                      tagliDelleQuote(
+                        {
+                          ...poli,
+                          segmenti: segs.map((s, i) =>
+                            i === rif.indice ? { ...s, valore, abbInizio, abbFine } : s
+                          )
+                        },
+                        foto
+                      )[rif.indice]
+                  : undefined
+              }
               onCalibraDaQuota={
                 // con un piano prospettico i lati sono già misurati
                 // dall'omografia: la scala lineare sarebbe ignorata → niente pulsante
@@ -6662,7 +6677,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
                         const A = r.punti[s.da];
                         const B = r.punti[s.a];
                         if (!A || !B) return s;
-                        return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px) };
+                        return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px, poli.unita) };
                       });
                       const oggNuovi = riposizionaOggetti(poli.oggetti, poli.punti, r.punti, poli.origine ?? origineDefault(poli.punti));
                       scriviPoligono({
@@ -6714,7 +6729,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
                         const A = esito.punti[s.da];
                         const B = esito.punti[s.a];
                         if (!A || !B) return s;
-                        return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px) };
+                        return { ...s, valore: arrotondaMisura(Math.hypot(B.x - A.x, B.y - A.y) / px, poli.unita) };
                       });
                       const oggNuovi = riposizionaOggetti(poli.oggetti, poli.punti, esito.punti, poli.origine ?? origineDefault(poli.punti));
                       scriviPoligono({
@@ -7161,12 +7176,19 @@ function EditorQuota({
   extra,
   sbordoLato,
   abbDelPreset,
+  taglioVero,
   onSalva,
   onCalibraDaQuota,
   onElimina,
   onChiudi
 }: {
   quota: Quota;
+  /**
+   * La misura di taglio di questo lato con queste abbondanze, letta sulla
+   * forma intera: su una falda non è la somma dei tre numeri, e il campo deve
+   * dire quello che poi si taglia.
+   */
+  taglioVero?: (valore: number, abbInizio: number, abbFine: number) => number | null;
   immagine: ImmagineDisegnabile;
   /** le abbondanze sono ancora quelle del preset: cambiando unità restano lunghe uguali */
   abbDelPreset?: boolean;
@@ -7226,9 +7248,12 @@ function EditorQuota({
   const abbA = analizzaMisura(abbInizio) ?? 0;
   const abbB = analizzaMisura(abbFine) ?? 0;
   const [versoA, versoB] = versiSegmento(quota.p1, quota.p2);
-  const tagliata = valore === null ? null : valore + abbA + abbB;
+  const tagliata =
+    valore === null
+      ? null
+      : ((unita === quota.unita ? taglioVero?.(valore, abbA, abbB) : null) ?? valore + abbA + abbB);
   const testoMisura =
-    (stato === 'stimata' ? '≈ ' : '') + (valore === null ? '?' : formattaNumero(valore)) + ' ' + unita;
+    (stato === 'stimata' ? '≈ ' : '') + (valore === null ? '?' : formattaNumero(valore, unita)) + ' ' + unita;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -7511,7 +7536,7 @@ function EditorQuota({
           </div>
           {tagliata !== null && (abbA > 0 || abbB > 0) && (
             <span style={{ color: 'var(--ok)', fontSize: 13, fontWeight: 700, marginTop: 6 }}>
-              Misura da tagliare: {formattaNumero(tagliata)} {unita}
+              Misura da tagliare: {formattaNumero(tagliata, unita)} {unita}
             </span>
           )}
         </div>
@@ -7532,7 +7557,7 @@ function EditorQuota({
                 onCambia={setAbbSbordo}
                 etichetta="Abbondanza del lato, in fuori"
                 placeholder={
-                  sbordoLato.perimetro ? formattaNumero(sbordoLato.perimetro) : '0'
+                  sbordoLato.perimetro ? formattaNumero(sbordoLato.perimetro, unita) : '0'
                 }
                 style={{ flex: '1 1 160px', maxWidth: 220 }}
               />
@@ -7540,11 +7565,11 @@ function EditorQuota({
             </div>
             <span style={{ color: 'var(--testo-2)', fontSize: 13, marginTop: 4 }}>
               Il lato si sposta in fuori di tanto, perpendicolare a sé stesso: resta lungo{' '}
-              {valore === null ? 'quanto è' : `${formattaNumero(valore)} ${unita}`}, e sono i lati
+              {valore === null ? 'quanto è' : `${formattaNumero(valore, unita)} ${unita}`}, e sono i lati
               di fianco ad allungarsi per andarlo a prendere. Dove due abbondanze si incontrano si
               fondono nello spigolo.{' '}
               {sbordoLato.perimetro
-                ? `Vuoto = l’abbondanza perimetrale della forma (${formattaNumero(sbordoLato.perimetro)} ${unita}); scrivi 0 per lasciare questo lato a filo.`
+                ? `Vuoto = l’abbondanza perimetrale della forma (${formattaNumero(sbordoLato.perimetro, unita)} ${unita}); scrivi 0 per lasciare questo lato a filo.`
                 : 'Vuoto = niente.'}
             </span>
           </div>
@@ -7650,7 +7675,7 @@ function EditorCerchio({
   const diametroTaglio = diametro === null ? null : diametro + 2 * margineN;
   const simbolo = modo === 'diametro' ? '⌀' : 'R';
   const testoMisura =
-    (stato === 'stimata' ? '≈ ' : '') + simbolo + ' ' + (valore === null ? '?' : formattaNumero(valore)) + ' ' + unita;
+    (stato === 'stimata' ? '≈ ' : '') + simbolo + ' ' + (valore === null ? '?' : formattaNumero(valore, unita)) + ' ' + unita;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -7725,7 +7750,7 @@ function EditorCerchio({
 
     // etichetta centrale con misura (+ circonferenza, + nota)
     const righe = [testoMisura];
-    if (circonf !== null) righe.push('C ' + formattaNumero(circonf) + ' ' + unita);
+    if (circonf !== null) righe.push('C ' + formattaNumero(circonf, unita) + ' ' + unita);
     if (nota.trim()) righe.push(nota.trim());
     const dim = Math.round(Math.min(w, h) * 0.05);
     ctx.font = `bold ${dim}px system-ui, sans-serif`;
@@ -7823,7 +7848,7 @@ function EditorCerchio({
           </div>
           {circonf !== null && (
             <span style={{ color: 'var(--testo-2)', fontSize: 13, marginTop: 6 }}>
-              Circonferenza: {formattaNumero(circonf)} {unita}
+              Circonferenza: {formattaNumero(circonf, unita)} {unita}
             </span>
           )}
         </div>
@@ -7836,7 +7861,7 @@ function EditorCerchio({
           <InputMisura valore={margine} onCambia={setMargine} placeholder="0" />
           {diametroTaglio !== null && margineN > 0 && (
             <span style={{ color: 'var(--ok)', fontSize: 13, fontWeight: 700, marginTop: 6 }}>
-              Diametro da tagliare: {formattaNumero(diametroTaglio)} {unita}
+              Diametro da tagliare: {formattaNumero(diametroTaglio, unita)} {unita}
             </span>
           )}
         </div>
@@ -8184,7 +8209,7 @@ function EditorPoligono({
     const ini = sg.abbInizio ?? 0;
     const fin = sg.abbFine ?? 0;
     if (!(ini > 0) && !(fin > 0)) return [];
-    const f = (v: number) => `+${formattaNumero(v)}`;
+    const f = (v: number) => `+${formattaNumero(v, poli.unita)}`;
     return [`${simboli[i] ?? `lato ${i + 1}`} ${f(ini)} / ${f(fin)}`];
   });
   useEffect(() => {
@@ -8251,7 +8276,7 @@ function EditorPoligono({
   const diagonaliPresenti = segs.some((s) => !segmentoELato(s, n));
 
   const valSeg = (s: SegmentoQuota) =>
-    s.valore === null ? '?' : `${formattaNumero(s.valore)} ${poli.unita}`;
+    s.valore === null ? '?' : `${formattaNumero(s.valore, poli.unita)} ${poli.unita}`;
 
   const aggiungiSegmento = (da: number, a: number) => {
     const valore = calibrata ? misuraSegmento(poli.punti[da], poli.punti[a], foto, poli.unita) : null;
@@ -8360,7 +8385,7 @@ function EditorPoligono({
       const scorr = (seg.scorrTesto ?? 0) * s;
       const mx = (a.x + b.x) / 2 + ux * scorr;
       const my = (a.y + b.y) / 2 + uy * scorr;
-      const t = `${simboli[i]} ${seg.valore === null ? '?' : formattaNumero(seg.valore)}`;
+      const t = `${simboli[i]} ${seg.valore === null ? '?' : formattaNumero(seg.valore, poli.unita)}`;
       ctx.lineWidth = Math.max(2, dim * 0.22);
       ctx.lineJoin = 'round';
       ctx.strokeStyle = 'rgba(0,0,0,0.7)';
@@ -8615,8 +8640,8 @@ function EditorPoligono({
               {chiusura === null
                 ? 'In una stanza l’angolo retto si sa senza misurarlo: tocca lo spigolo sulla foto e dichiaralo. La forma esce allora dalle quote, senza piano di riferimento, e gli spigoli non dichiarati li ricava la chiusura del perimetro.'
                 : chiusura.scarto > sogliaScarto
-                  ? `Con questi angoli le misure non chiudono: ${formattaNumero(chiusura.scarto)} ${poli.unita} di troppo. O una quota è sbagliata, o uno di questi spigoli a squadro non è.`
-                  : `Ne esce una parete ${formattaNumero(riquadroChiusura!.larghezza)} × ${formattaNumero(riquadroChiusura!.altezza)} ${poli.unita}, su ${chiusura.retti} spigoli a squadro` +
+                  ? `Con questi angoli le misure non chiudono: ${formattaNumero(chiusura.scarto, poli.unita)} ${poli.unita} di troppo. O una quota è sbagliata, o uno di questi spigoli a squadro non è.`
+                  : `Ne esce una parete ${formattaNumero(riquadroChiusura!.larghezza, poli.unita)} × ${formattaNumero(riquadroChiusura!.altezza, poli.unita)} ${poli.unita}, su ${chiusura.retti} spigoli a squadro` +
                     (n - chiusura.retti > 0
                       ? ` e ${n - chiusura.retti} ricavati dalle misure.`
                       : '. Niente piano di riferimento: bastano le quote.')}
@@ -8659,7 +8684,7 @@ function EditorPoligono({
                 <span style={{ color: 'var(--testo-2)', fontSize: 13 }}>
                   {teli.pannelli.length} teli ·{' '}
                   {teli.pann.asse === 'verticale' ? 'giunzioni verticali' : 'giunzioni orizzontali'} ·
-                  sormonto {formattaNumero(teli.pann.sormonto)} {poli.unita}
+                  sormonto {formattaNumero(teli.pann.sormonto, poli.unita)} {poli.unita}
                 </span>
               )}
             </div>
@@ -8690,9 +8715,9 @@ function EditorPoligono({
                 ) : !misurata ? (
                   'I teli del preset si fanno da soli appena ci sono le misure.'
                 ) : teli ? (
-                  `Divisione del preset${teliPreset.nome ? ` del ${teliPreset.nome}` : ''}: teli ${teliPreset.asse === 'verticale' ? 'verticali' : 'orizzontali'}${teliPreset.fascia ? `, fascia ${formattaNumero(teliPreset.fascia)} ${poli.unita}` : ''}. Si rifà da sola se cambiano misure o materiale.`
+                  `Divisione del preset${teliPreset.nome ? ` del ${teliPreset.nome}` : ''}: teli ${teliPreset.asse === 'verticale' ? 'verticali' : 'orizzontali'}${teliPreset.fascia ? `, fascia ${formattaNumero(teliPreset.fascia, poli.unita)} ${poli.unita}` : ''}. Si rifà da sola se cambiano misure o materiale.`
                 ) : (
-                  `Entra in un telo solo: teli ${teliPreset.asse === 'verticale' ? 'verticali' : 'orizzontali'}${teliPreset.fascia ? `, fascia ${formattaNumero(teliPreset.fascia)} ${poli.unita}` : ''}${teliPreset.nome ? ` (preset del ${teliPreset.nome})` : ''}, non serve dividerla.`
+                  `Entra in un telo solo: teli ${teliPreset.asse === 'verticale' ? 'verticali' : 'orizzontali'}${teliPreset.fascia ? `, fascia ${formattaNumero(teliPreset.fascia, poli.unita)} ${poli.unita}` : ''}${teliPreset.nome ? ` (preset del ${teliPreset.nome})` : ''}, non serve dividerla.`
                 )}
               </span>
             )}
@@ -9694,7 +9719,7 @@ function ProprietaQuota({
       )}
       {catena && sommaCatenaInUnita(catena) !== null && (
         <span style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
-          Catena ({catena.quote.length}): {formattaNumero(sommaCatenaInUnita(catena)!)} {catena.unita}
+          Catena ({catena.quote.length}): {formattaNumero(sommaCatenaInUnita(catena)!, catena.unita)} {catena.unita}
           {catena.completa ? '' : ' (parz.)'}
         </span>
       )}
@@ -9893,7 +9918,7 @@ function ProprietaPoligono({
 
   const simboli = simboliPoligono(poli);
   const valSeg = (s: SegmentoQuota) =>
-    s.valore === null ? '?' : `${formattaNumero(s.valore)} ${poli.unita}`;
+    s.valore === null ? '?' : `${formattaNumero(s.valore, poli.unita)} ${poli.unita}`;
 
   const aggiungiSegmento = (da: number, a: number) => {
     const valore = calibrata ? misuraSegmento(poli.punti[da], poli.punti[a], foto, poli.unita) : null;
@@ -10441,7 +10466,7 @@ function SchedaNoteFoto({
           {foto.scala && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
               <span style={{ flex: 1 }}>
-                Scala: {Math.round(foto.scala.px)} px = {formattaNumero(foto.scala.reale)}{' '}
+                Scala: {Math.round(foto.scala.px)} px = {formattaNumero(foto.scala.reale, foto.scala.unita)}{' '}
                 {foto.scala.unita}
               </span>
               <button

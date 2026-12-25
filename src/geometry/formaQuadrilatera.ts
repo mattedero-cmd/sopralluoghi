@@ -13,14 +13,15 @@
  * altrimenti la giunzione che si vede sulla foto non è quella che si taglia.
  */
 
-import type { Annotazione, Punto, SegmentoQuota, Unita } from '../db/types';
+import type { Annotazione, Punto, QuotaPoligono, SegmentoQuota, Unita } from '../db/types';
 import {
   abbondanzaTotale,
   quadrilateroQuotaRett,
   segmentiPoligono,
   segmentoELato
 } from '../db/types';
-import { abbondanzaAlVertice, abbondanzaDelLato, latiDiTaglio, sbordiLati } from './abbondanze';
+import { abbondanzaAlVertice, abbondanzaDelLato, haAbbondanze, latiDiTaglio, sbordiLati } from './abbondanze';
+import { daMillimetri } from '../utils/format';
 import { misureElemento } from './calibrazione';
 import { sagomaPoligonoQuotato, sagomaTaglioPoligono } from './poligonoQuotato';
 import type { Foto } from '../db/types';
@@ -67,6 +68,11 @@ export interface FormaQuadrilatera {
    * una giunzione cade sul vetro, non sul suo ingombro.
    */
   verticiNetti: [Punto, Punto, Punto, Punto];
+  /**
+   * LA SAGOMA DI TAGLIO: la stessa, gonfiata delle abbondanze. È una sola per
+   * tutti — il tratteggio sulla foto, i teli, il pezzo intero, il foglio.
+   */
+  verticiTaglio: Punto[];
   /** vero quando i vertici sono soltanto i quattro spigoli del riquadro */
   rettangolare: boolean;
   unita: Unita;
@@ -80,9 +86,14 @@ export interface LatiQuad {
   destro: number | null;
 }
 
-/** due misure prese sul campo sono «uguali» se differiscono meno di così */
-export const stessaMisura = (a: number, b: number) =>
-  Math.abs(a - b) <= Math.max(a, b) * 0.002 + 0.05;
+/**
+ * Due misure prese sul campo sono «uguali» se differiscono meno di così: due
+ * per mille più mezzo millimetro — DETTO NELL'UNITÀ DELLA FORMA. Era 0,05 per
+ * tutti: mezzo millimetro in centimetri, ma cinque centimetri in metri, e una
+ * falda da 2,10 e 2,14 m diventava un rettangolo.
+ */
+export const stessaMisura = (a: number, b: number, unita: Unita = 'cm') =>
+  Math.abs(a - b) <= Math.max(a, b) * 0.002 + daMillimetri(0.5, unita);
 
 /**
  * IL QUADRILATERO STORTO, ricostruito dai suoi quattro lati.
@@ -145,6 +156,47 @@ export function quadDaLati(
 }
 
 /**
+ * IL TRAPEZIO CON UN FIANCO A PIOMBO E L'ALTRO OBLIQUO.
+ *
+ * Quotate le due basi e un fianco solo, la forma era sempre «isoscele»: la
+ * differenza fra le basi divisa a metà. Ma la vetrata che finisce contro un
+ * muro ha un fianco dritto e tutta la differenza dall'altra parte, e tagliata
+ * isoscele lascia scoperto il vetro di mezzo dislivello. Da che parte sta la
+ * differenza lo dice il disegno: se quasi tutta (oltre tre quarti) è da un
+ * lato, l'altro fianco è a piombo. In mezzo resta isoscele, com'era: una foto
+ * presa un po' di lato non deve cambiare la forma.
+ *
+ * `null` = non è questo il caso. Vertici come `quadDaLati`: basso-sx,
+ * basso-dx, alto-dx, alto-sx.
+ */
+function trapezioConUnFiancoAPiombo(
+  { alto, basso, sinistro, destro }: LatiQuad,
+  disegno: [Punto, Punto, Punto, Punto]
+): PuntoSagoma[] | null {
+  if (alto === null || basso === null || (sinistro === null) === (destro === null)) return null;
+  const [as, ad, bd, bs] = disegno;
+  // quanto la base corta rientra da una parte e dall'altra, sul disegno
+  const verso = basso > alto ? 1 : -1;
+  const daSinistra = verso * (as.x - bs.x);
+  const daDestra = verso * (bd.x - ad.x);
+  const tutto = daSinistra + daDestra;
+  if (!(tutto > 0)) return null;
+  const quota = daSinistra / tutto;
+  if (quota > 0.25 && quota < 0.75) return null;
+  const piomboASinistra = quota <= 0.25;
+  const D = Math.abs(basso - alto);
+  const fianco = (sinistro ?? destro)!;
+  const fiancoAPiombo = (sinistro !== null) === piomboASinistra;
+  const h2 = fiancoAPiombo ? fianco * fianco : fianco * fianco - D * D;
+  if (!(h2 > 0)) return null;
+  const h = Math.sqrt(h2);
+  const rientro = piomboASinistra ? 0 : D;
+  return basso > alto
+    ? [[0, h], [basso, h], [rientro + alto, 0], [rientro, 0]]
+    : [[rientro, h], [rientro + basso, h], [alto, 0], [0, 0]];
+}
+
+/**
  * LA SAGOMA DI UN QUADRILATERO, LETTA DAI SUOI QUATTRO LATI.
  *
  * Il quadrilatero del sopralluogo ha un segmento quotato PER OGNI lato: le
@@ -164,16 +216,19 @@ export function quadDaLati(
 export function sagomaDaLati(
   lati: LatiQuad,
   diagonale: number | null,
-  diagonaleQuotata: boolean
+  diagonaleQuotata: boolean,
+  /** l'unità della forma, e il quadrilatero com'è disegnato (alto-sx … basso-sx) */
+  opzioni: { unita?: Unita; disegno?: [Punto, Punto, Punto, Punto] } = {}
 ): MisureForma | null {
   const { alto, basso, sinistro, destro } = lati;
+  const uguali = (a: number, b: number) => stessaMisura(a, b, opzioni.unita);
 
-  if (sinistro !== null && destro !== null && !stessaMisura(sinistro, destro)) {
+  if (sinistro !== null && destro !== null && !uguali(sinistro, destro)) {
     const base = alto ?? basso;
     const altraBase = basso ?? alto;
     // basi uguali (o una sola quotata): è la finestra sotto falda. Se anche
     // le basi sono diverse non è un trapezio — si prova il quadrilatero
-    if (base !== null && (altraBase === null || stessaMisura(base, altraBase))) {
+    if (base !== null && (altraBase === null || uguali(base, altraBase))) {
       return {
         forma: 'trapezioR',
         larghezza: Math.max(base, altraBase ?? base),
@@ -181,8 +236,11 @@ export function sagomaDaLati(
         misura3: destro
       };
     }
-  } else if (alto !== null && basso !== null && !stessaMisura(alto, basso)) {
+  } else if (alto !== null && basso !== null && !uguali(alto, basso)) {
     const h = sinistro ?? destro;
+    // un fianco solo quotato: com'è fatto l'altro lo dice il disegno
+    const vertici = opzioni.disegno ? trapezioConUnFiancoAPiombo(lati, opzioni.disegno) : null;
+    if (vertici) return { forma: 'quad', larghezza: 0, altezza: 0, vertici };
     if (h !== null) {
       return {
         forma: 'trapezio',
@@ -199,7 +257,7 @@ export function sagomaDaLati(
     // quotato su tutti e quattro i lati è quasi sempre un rettangolo misurato
     // per bene, non un parallelogramma: si lascia rettangolo. Con la
     // diagonale quotata invece la forma è determinata e si può seguire.
-    const paralleloDritto = stessaMisura(alto, basso) && stessaMisura(sinistro, destro);
+    const paralleloDritto = uguali(alto, basso) && uguali(sinistro, destro);
     if (paralleloDritto && !diagonaleQuotata) return null;
     if (diagonale === null || !(diagonale > 0)) return null;
     const vertici = quadDaLati({ alto, basso, sinistro, destro }, diagonale);
@@ -290,31 +348,40 @@ function riquadro(L: number, A: number): [Punto, Punto, Punto, Punto] {
 }
 
 /**
- * I QUATTRO ANGOLI VERI, riportati nel riquadro del vetro.
+ * I QUATTRO ANGOLI VERI, alto-sx, alto-dx, basso-dx, basso-sx, col riquadro
+ * appoggiato in (0,0).
  *
- * Le giunzioni sono misurate sulla misura DICHIARATA dell'elemento, la sagoma
- * sul suo ingombro: quasi sempre coincidono, ma se l'elemento è quotato anche
- * sul lato obliquo la misura dichiarata è più lunga dell'ingombro. Si riporta
- * quindi la sagoma nel riquadro L × A, che è anche quello che si vede: nel
- * disegno la giunzione sta a quella frazione del pezzo.
+ * SONO LE MISURE, NON SI STIRANO. Una volta la sagoma veniva portata a forza
+ * dentro «lato più lungo × lato più alto»: su una falda quotata anche
+ * sull'obliquo il lato più lungo È l'obliquo, e una finestra larga 100 veniva
+ * divisa in due teli da 70,7; su una finestra fuori squadro, che pende oltre
+ * la sua base, i teli uscivano invece più stretti del vetro. Quanto è larga
+ * la finestra lo dice la finestra.
  */
 function verticiDellaSagoma(
   sagoma: MisureForma | null,
-  L: number,
-  A: number
+  lati: LatiQuad
 ): [Punto, Punto, Punto, Punto] | null {
   const poly = sagoma ? poligonoSagoma(sagoma) : null;
-  if (!poly || poly.length !== 4 || !(L > 0 && A > 0)) return null;
-  const xs = poly.map((q) => q[0]);
-  const ys = poly.map((q) => q[1]);
-  const minX = Math.min(...xs);
-  const minY = Math.min(...ys);
-  const w = Math.max(...xs) - minX;
-  const h = Math.max(...ys) - minY;
-  if (!(w > 1e-9 && h > 1e-9)) return null;
-  const punti = poly.map((q) => ({ x: ((q[0] - minX) / w) * L, y: ((q[1] - minY) / h) * A }));
-  // stesso verso del quadrilatero disegnato, o l'omografia si attorciglia
-  return quadConvesso(punti) ? ordinaQuad(punti) : null;
+  if (!sagoma || !poly || poly.length !== 4) return null;
+  let ordine: PuntoSagoma[];
+  if (sagoma.forma === 'trapezio') {
+    // si descrive sempre con la base grande in basso: se sulla finestra è in
+    // alto va rovesciato, o i teli si contano dal fondo
+    const [as, ad, bd, bs] = poly;
+    ordine =
+      (lati.alto ?? 0) > (lati.basso ?? 0)
+        ? [[bs[0], as[1]], [bd[0], ad[1]], [ad[0], bd[1]], [as[0], bs[1]]]
+        : poly;
+  } else {
+    // falda e quadrilatero nascono dalla base: basso-sx, basso-dx, alto-dx, alto-sx
+    ordine = [poly[3], poly[2], poly[1], poly[0]];
+  }
+  const minX = Math.min(...ordine.map((q) => q[0]));
+  const minY = Math.min(...ordine.map((q) => q[1]));
+  const punti = ordine.map((q) => ({ x: q[0] - minX, y: q[1] - minY }));
+  // una figura intrecciata o degenere non si può riportare sulla foto
+  return quadConvesso(punti) ? (punti as [Punto, Punto, Punto, Punto]) : null;
 }
 
 /**
@@ -437,14 +504,16 @@ export function formaQuadrilatera(a: Annotazione): FormaQuadrilatera | null {
      * due in giro» su una finestra — e prima qui non c'era posto per dirlo.
      */
     const giro = Math.max(0, a.abbPerimetro ?? 0);
+    const abbondanze = { sinistra: giro, destra: giro, sopra: giro, sotto: giro };
     return {
       quad: quadrilateroQuotaRett(a),
       netta: misure,
       taglio: { larghezza: larghezza + 2 * giro, altezza: altezza + 2 * giro },
-      abbondanze: { sinistra: giro, destra: giro, sopra: giro, sotto: giro },
+      abbondanze,
       // la quota elemento resta un rettangolo in tutta l'app — distinta di
       // taglio compresa — e qui non può dire il contrario
       verticiNetti: riquadro(larghezza, altezza),
+      verticiTaglio: sagomaDiTaglioQuad(riquadro(larghezza, altezza), abbondanze),
       rettangolare: true,
       unita: a.unita
     };
@@ -552,10 +621,18 @@ export function formaQuadrilatera(a: Annotazione): FormaQuadrilatera | null {
   };
   const diagonale = diagonaleQuadrilatero(a, quad, latiNetti, false);
   const netti = verticiDellaSagoma(
-    sagomaDaLati(latiNetti, diagonale?.valore ?? null, diagonale?.quotata ?? false),
-    larghezza,
-    altezza
+    sagomaDaLati(latiNetti, diagonale?.valore ?? null, diagonale?.quotata ?? false, {
+      unita: a.unita,
+      disegno: quad
+    }),
+    latiNetti
   );
+  const verticiNetti = netti ?? riquadro(larghezza, altezza);
+  // il vetro è largo e alto quanto la sua sagoma, comunque siano state prese
+  // le misure: un obliquo quotato è una misura giusta, ma non è la larghezza
+  const netta = netti
+    ? { larghezza: Math.max(...netti.map((p) => p.x)), altezza: Math.max(...netti.map((p) => p.y)) }
+    : { larghezza, altezza };
 
   /**
    * L'ABBONDANZA SCRITTA SUL LATO — o quella perimetrale — è già uno sbordo
@@ -570,14 +647,86 @@ export function formaQuadrilatera(a: Annotazione): FormaQuadrilatera | null {
   const sopra = Math.max(verticale.prima, suo(alto));
   const sotto = Math.max(verticale.dopo, suo(basso));
 
+  const abbondanze = { sinistra, destra, sopra, sotto };
   return {
     quad,
-    netta: { larghezza, altezza },
-    taglio: { larghezza: larghezza + sinistra + destra, altezza: altezza + sopra + sotto },
-    abbondanze: { sinistra, destra, sopra, sotto },
-    verticiNetti: netti ?? riquadro(larghezza, altezza),
+    netta,
+    taglio: {
+      larghezza: netta.larghezza + sinistra + destra,
+      altezza: netta.altezza + sopra + sotto
+    },
+    abbondanze,
+    verticiNetti,
+    verticiTaglio: sagomaDiTaglioQuad(verticiNetti, abbondanze),
     rettangolare: netti === null,
     unita: a.unita
+  };
+}
+
+/**
+ * IL CONTORNO DI TAGLIO di una finestra che NON è un rettangolo: falda,
+ * trapezio, fuori squadro. In ordine alto-sx, alto-dx, basso-dx, basso-sx.
+ *
+ * Sommare le abbondanze alle misure va bene su un rettangolo. Sotto una falda
+ * no: con due centimetri attorno il pezzo è più largo di due per parte, e
+ * l'obliquo CONTINUA — la punta alta sale ancora, quella bassa scende.
+ * Sommando si tagliava 104 × 104|204 dove serve 102,8|206,8, e all'angolo
+ * alto restavano otto decimi di millimetro invece di due centimetri; su una
+ * falda più ripida il vetro restava proprio scoperto. È lo stesso contorno
+ * che si vede tratteggiato e che dividono i teli: il pezzo intero era
+ * l'unico a farsi un conto suo.
+ *
+ * `null` se è un rettangolo, se non ha abbondanze, o se le due misure
+ * opposte ne chiedono di diverse — un'altezza con dieci e l'altra senza: lì
+ * comanda quello che è scritto su ciascuna, e se una manca lo dice l'avviso.
+ */
+export function contornoTaglioQuad(a: Annotazione): [Punto, Punto, Punto, Punto] | null {
+  if (a.tipo !== 'quotaPoligono' || a.punti.length !== 4 || !haAbbondanze(a)) return null;
+  const f = formaQuadrilatera(a);
+  if (!f || f.rettangolare || f.verticiTaglio.length !== 4 || !abbondanzeConcordi(a, f.quad)) return null;
+  return f.verticiTaglio as [Punto, Punto, Punto, Punto];
+}
+
+/** vero se le misure opposte chiedono la stessa abbondanza dalla stessa parte */
+function abbondanzeConcordi(a: QuotaPoligono, quad: Punto[]): boolean {
+  const indice = quad.map((p) => a.punti.indexOf(p));
+  const segmenti = segmentiPoligono(a);
+  const giro = Math.max(0, a.abbPerimetro ?? 0);
+  /** l'abbondanza della misura fra due angoli, al primo dei due; null se non è quotata */
+  const al = (i: number, j: number) => {
+    const s = segmenti.find(
+      (g) => (g.da === indice[i] && g.a === indice[j]) || (g.da === indice[j] && g.a === indice[i])
+    );
+    return s && s.valore !== null && s.valore > 0 ? Math.max(giro, abbondanzaAlVertice(s, indice[i])) : null;
+  };
+  const pari = (x: number | null, y: number | null) => x === null || y === null || Math.abs(x - y) < 1e-6;
+  return (
+    pari(al(0, 1), al(3, 2)) && // a sinistra, le due basi
+    pari(al(1, 0), al(2, 3)) && // a destra
+    pari(al(0, 3), al(1, 2)) && // sopra, le due altezze
+    pari(al(3, 0), al(2, 1)) // sotto
+  );
+}
+
+/** le misure del contorno di taglio, nel ruolo che hanno i lati della finestra */
+function latiDelContorno([as, ad, bd, bs]: [Punto, Punto, Punto, Punto]): Record<keyof LatiQuad, number> {
+  const larghezza = Math.max(ad.x, bd.x) - Math.min(as.x, bs.x);
+  const altezza = Math.max(bs.y, bd.y) - Math.min(as.y, ad.y);
+  const [piombo, piano] = [altezza * 1e-4, larghezza * 1e-4];
+  const dist = (p: Punto, q: Punto) => Math.hypot(p.x - q.x, p.y - q.y);
+  // la falda: due montanti a piombo. La «base» è quanto è larga, non l'obliquo
+  if (Math.abs(as.x - bs.x) < piano && Math.abs(ad.x - bd.x) < piano) {
+    return { alto: larghezza, basso: larghezza, sinistro: dist(as, bs), destro: dist(ad, bd) };
+  }
+  // il trapezio isoscele: il fianco quotato è la sua altezza
+  const isoscele =
+    Math.abs(as.y - ad.y) < piombo && Math.abs(bs.y - bd.y) < piombo &&
+    Math.abs(Math.abs(as.x - bs.x) - Math.abs(ad.x - bd.x)) < Math.max(larghezza * 1e-3, piano);
+  return {
+    alto: dist(as, ad),
+    basso: dist(bs, bd),
+    sinistro: isoscele ? altezza : dist(as, bs),
+    destro: isoscele ? altezza : dist(ad, bd)
   };
 }
 
@@ -610,6 +759,8 @@ export function latiQuadrilatero(
    * corto come il lungo.
    */
   const tagli = latiDiTaglio(a);
+  const contorno = contornoTaglioQuad(a);
+  const veri = contorno ? latiDelContorno(contorno) : null;
   const taglio = (da: number, av: number): number | null => {
     const k = segmenti.findIndex(
       (s) =>
@@ -617,12 +768,46 @@ export function latiQuadrilatero(
     );
     return k < 0 ? null : tagli[k];
   };
-  return {
-    alto: taglio(0, 1),
-    basso: taglio(3, 2),
-    sinistro: taglio(0, 3),
-    destro: taglio(1, 2)
+  const di = (nome: keyof LatiQuad, da: number, av: number) => {
+    const sommato = taglio(da, av);
+    return sommato !== null && veri ? veri[nome] : sommato;
   };
+  return {
+    alto: di('alto', 0, 1),
+    basso: di('basso', 3, 2),
+    sinistro: di('sinistro', 0, 3),
+    destro: di('destro', 1, 2)
+  };
+}
+
+/**
+ * LA MISURA DI TAGLIO DI OGNI QUOTA, indicizzata come `segmentiPoligono`.
+ *
+ * È quella del pezzo che esce dalla macchina, e la leggono sia il foglio sia
+ * il campo «Misura da tagliare» mentre si scrive l'abbondanza. Su un
+ * rettangolo è la somma che si fa a mente; su una falda, un trapezio o una
+ * parete col gradino si misura il contorno, perché lì la somma non torna.
+ */
+export function tagliDelleQuote(q: QuotaPoligono, foto?: CalibFoto | null): Array<number | null> {
+  const contorno =
+    q.punti.length < 5 ? null : sagomaTaglioPoligono(q, sagomaPoligonoQuotato(q, foto ?? null, false));
+  const tagli = latiDiTaglio(q, contorno);
+  const lati = contornoTaglioQuad(q) ? latiQuadrilatero(q) : null;
+  if (!lati) return tagli;
+  // ogni quota nel ruolo che ha sulla finestra
+  const quad = ordinaQuad(q.punti).map((p) => q.punti.indexOf(p));
+  const ruoli: Array<[number, number, number | null]> = [
+    [0, 1, lati.alto],
+    [3, 2, lati.basso],
+    [0, 3, lati.sinistro],
+    [1, 2, lati.destro]
+  ];
+  return segmentiPoligono(q).map((s, k) => {
+    const r = ruoli.find(
+      ([i, j]) => (s.da === quad[i] && s.a === quad[j]) || (s.da === quad[j] && s.a === quad[i])
+    );
+    return r && r[2] !== null ? r[2] : tagli[k];
+  });
 }
 
 /**
@@ -742,7 +927,7 @@ export function formaDaDividere(
       taglio: f.taglio,
       abbondanze: f.abbondanze,
       verticiNetti: f.verticiNetti.map((p) => ({ ...p })),
-      verticiTaglio: sagomaDiTaglioQuad(f.verticiNetti, f.abbondanze),
+      verticiTaglio: f.verticiTaglio.map((p) => ({ ...p })),
       rettangolare: f.rettangolare,
       unita: f.unita
     };

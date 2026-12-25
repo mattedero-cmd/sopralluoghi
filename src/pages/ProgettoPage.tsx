@@ -731,9 +731,17 @@ export function ProgettoPage({ id }: { id: string }) {
         mostraToast('info', avvisoVuoto);
       } else {
         const conAbb = pezzi.filter((p) => p.conAbbondanze).length;
+        const stimati = pezzi.filter((p) => p.stimato);
+        if (stimati.length > 0) {
+          mostraToast(
+            'errore',
+            `Manca una misura su ${stimati.map((p) => p.nome.replace(/ .*/, '')).slice(0, 8).join(', ')}${stimati.length > 8 ? '…' : ''}: il lato con «?» è preso dal disegno. Nel piano ${stimati.length === 1 ? 'è segnato' : 'sono segnati'} con ≈: ${stimati.length === 1 ? 'misuralo' : 'misurali'} prima di tagliare.`,
+            12000
+          );
+        }
         mostraToast(
           'successo',
-          `${pezzi.length} pezzi portati nel piano di taglio${
+          `${pezzi.length === 1 ? '1 pezzo portato' : `${pezzi.length} pezzi portati`} nel piano di taglio${
             conAbb > 0 ? `, di cui ${conAbb} con le abbondanze` : ''
           }${
             materiali.length > 1 ? `, divisi in ${materiali.length} materiali` : ''

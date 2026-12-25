@@ -596,7 +596,15 @@ describe('poligono unico: classificazione per segmenti quotati', () => {
     ).toBe('Trapezio');
   });
 
-  it('4 vertici con diagonali = Rombo', () => {
+  it('4 vertici con le sole diagonali = Rombo; con base e altezza resta quello che è', () => {
+    const diagonali = [
+      { da: 0, a: 2, valore: 220 },
+      { da: 1, a: 3, valore: 150 }
+    ];
+    expect(nomeFormaPoligono(poli(diagonali))).toBe('Rombo');
+    // un rombo vero, quotato anche su un lato: √(110² + 75²) = 133,1
+    expect(nomeFormaPoligono(poli([{ da: 0, a: 1, valore: 133.1 }, ...diagonali]))).toBe('Rombo');
+    // una finestra misurata in diagonale per controllare la squadra
     expect(
       nomeFormaPoligono(
         poli([
@@ -605,7 +613,7 @@ describe('poligono unico: classificazione per segmenti quotati', () => {
           { da: 0, a: 2, valore: 220 }
         ])
       )
-    ).toBe('Rombo');
+    ).toBe('Rettangolo');
   });
 
   it('una quota per ogni segmento è disegnata (2 quote = 2 linee, offset 0)', () => {

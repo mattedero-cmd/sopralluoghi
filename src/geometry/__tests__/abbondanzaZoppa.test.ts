@@ -50,8 +50,14 @@ const contorno = (a: Annotazione) => {
 
 describe('l’abbondanza dimenticata su un lato', () => {
   it('i dati la registrano: il lato corto esce corto', () => {
-    expect(latiQuadrilatero(falda(10))).toMatchObject({ sinistro: 220, destro: 140 });
     expect(latiQuadrilatero(falda(0))).toMatchObject({ sinistro: 220, destro: 120 });
+    // con dieci dappertutto NON sono 220 e 140: il pezzo è più largo di dieci
+    // per parte e l'obliquo continua, quindi al bordo la punta alta è salita
+    // ancora e quella bassa è scesa. Sommare lasciava all'angolo alto sette
+    // centimetri e mezzo di abbondanza al posto di dieci
+    const pari = latiQuadrilatero(falda(10))!;
+    expect(pari.sinistro).toBeCloseTo(223.02, 2);
+    expect(pari.destro).toBeCloseTo(137.68, 2);
   });
 
   it('ma il contorno sulla foto è lo stesso: la dimenticanza non si vede', () => {
