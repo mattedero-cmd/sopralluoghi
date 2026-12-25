@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
 import type { Annotazione, Foto, Preventivo, StatoPreventivo, VocePreventivo } from '../db/types';
@@ -24,9 +24,9 @@ import { SelettoreCliente } from './ClientiPage';
 import { mostraToast } from '../state/toast';
 import { condividiOScarica, nomeFileSicuro } from '../utils/share';
 import { useRimandato } from '../utils/rimandato';
+import { CampoNumero } from '../components/CampoNumero';
 import { Icona } from '../components/Icona';
 import {
-  analizzaMisura,
   formattaNumero,
   aInputDataOra,
   daInputDataOra,
@@ -348,7 +348,7 @@ export function PreventivoPage({ id }: { id: string }) {
               </button>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <CampoNumero etichetta="Q.tà" valore={v.quantita} onCambia={(n) => aggiornaVoce(v.id, { quantita: n })} />
+              <CampoConNome etichetta="Q.tà" valore={v.quantita} onCambia={(n) => aggiornaVoce(v.id, { quantita: n })} />
               <input
                 style={{ width: 80, minHeight: 44, padding: '8px 10px', borderRadius: 10, border: '1px solid var(--bordo)', background: 'var(--sfondo)' }}
                 placeholder="U.M."
@@ -356,7 +356,7 @@ export function PreventivoPage({ id }: { id: string }) {
                 value={v.unita}
                 onChange={(e) => aggiornaVoce(v.id, { unita: e.target.value })}
               />
-              <CampoNumero etichetta="€/unità" valore={v.prezzoUnitario} onCambia={(n) => aggiornaVoce(v.id, { prezzoUnitario: n })} />
+              <CampoConNome etichetta="€/unità" valore={v.prezzoUnitario} onCambia={(n) => aggiornaVoce(v.id, { prezzoUnitario: n })} />
               <span style={{ marginLeft: 'auto', fontWeight: 700 }}>
                 {euro(v.quantita * v.prezzoUnitario)}
               </span>
@@ -390,9 +390,9 @@ export function PreventivoPage({ id }: { id: string }) {
         </div>
 
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
-          <CampoNumero etichetta="Sconto %" valore={preventivo.scontoPercento} onCambia={(n) => applica({ scontoPercento: n })} />
+          <CampoConNome etichetta="Sconto %" valore={preventivo.scontoPercento} onCambia={(n) => applica({ scontoPercento: n })} />
           {totali.conIva && (
-            <CampoNumero etichetta="IVA % doc." valore={preventivo.ivaPercento} onCambia={(n) => applica({ ivaPercento: n })} />
+            <CampoConNome etichetta="IVA % doc." valore={preventivo.ivaPercento} onCambia={(n) => applica({ ivaPercento: n })} />
           )}
         </div>
 
@@ -524,12 +524,13 @@ function ToggleFisc({
         <input type="checkbox" checked={attiva} onChange={onToggle} />
         {testo}
       </label>
-      {attiva && <CampoNumero etichetta="%" valore={perc} onCambia={onPerc} />}
+      {attiva && <CampoConNome etichetta="%" valore={perc} onCambia={onPerc} />}
     </div>
   );
 }
 
-function CampoNumero({
+/** Un numero con la sua scritta accanto. Svuotarlo vuol dire zero. */
+function CampoConNome({
   etichetta,
   valore,
   onCambia
@@ -538,29 +539,13 @@ function CampoNumero({
   valore: number;
   onCambia: (n: number) => void;
 }) {
-  const [testo, setTesto] = useState(String(valore).replace('.', ','));
-  const valoreRef = useRef(valore);
-  useEffect(() => {
-    if (valore !== valoreRef.current) {
-      valoreRef.current = valore;
-      setTesto(String(valore).replace('.', ','));
-    }
-  }, [valore]);
   return (
     <label style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--testo-2)', fontSize: 14 }}>
       {etichetta}
-      <input
+      <CampoNumero
         style={{ width: 90, minHeight: 44, padding: '8px 10px', borderRadius: 10, border: '1px solid var(--bordo)', background: 'var(--sfondo)', fontWeight: 700 }}
-        inputMode="decimal"
-        value={testo}
-        onChange={(e) => {
-          setTesto(e.target.value);
-          const n = analizzaMisura(e.target.value);
-          if (n !== null) {
-            valoreRef.current = n;
-            onCambia(n);
-          }
-        }}
+        valore={valore}
+        onCambia={onCambia}
       />
     </label>
   );

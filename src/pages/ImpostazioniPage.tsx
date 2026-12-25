@@ -22,6 +22,7 @@ import {
 } from '../db/repository';
 import { esportaBackup, importaBackup, type Avanzamento } from '../db/backup';
 import { naviga } from '../router';
+import { CampoNumero } from '../components/CampoNumero';
 import { StatoApp } from '../components/comuni';
 import { mostraToast } from '../state/toast';
 import { formattaByte } from '../utils/format';
@@ -125,15 +126,12 @@ export function ImpostazioniPage() {
         <h2>Quotatura</h2>
         <div className="campo">
           <label>Soglia di auto-aggancio / snap (pixel immagine)</label>
-          <input
-            type="number"
+          <CampoNumero
+            intero
             min={4}
-            max={100}
-            value={imp.sogliaSnap}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              if (Number.isFinite(v) && v >= 4 && v <= 100) aggiorna({ sogliaSnap: v });
-            }}
+            seVuoto="resta"
+            valore={imp.sogliaSnap}
+            onCambia={(v) => aggiorna({ sogliaSnap: Math.min(100, v) })}
           />
         </div>
         <div className="campo">
@@ -510,10 +508,6 @@ function SezioneCloud({
 function SezioneFiscale({ imp, aggiorna }: { imp: Impostazioni; aggiorna: (m: Partial<Impostazioni>) => void }) {
   const f = imp.fiscale;
   const set = (m: Partial<Fiscale>) => aggiorna({ fiscale: { ...f, ...m }, ivaDefault: m.ivaDefault ?? imp.ivaDefault });
-  const num = (v: string, fallback: number) => {
-    const n = Number(v.replace(',', '.'));
-    return Number.isFinite(n) ? n : fallback;
-  };
   const conIva = f.regime !== 'forfettario';
   return (
     <>
@@ -533,12 +527,9 @@ function SezioneFiscale({ imp, aggiorna }: { imp: Impostazioni; aggiorna: (m: Pa
         <>
           <div className="campo">
             <label>IVA predefinita (%)</label>
-            <input
-              type="number"
-              min={0}
-              max={100}
-              value={f.ivaDefault}
-              onChange={(e) => set({ ivaDefault: num(e.target.value, f.ivaDefault) })}
+            <CampoNumero
+              valore={f.ivaDefault}
+              onCambia={(v) => set({ ivaDefault: Math.min(100, v) })}
             />
           </div>
           <div className="campo">
@@ -550,12 +541,9 @@ function SezioneFiscale({ imp, aggiorna }: { imp: Impostazioni; aggiorna: (m: Pa
               />
               Ritenuta d’acconto attiva di default
             </label>
-            <input
-              type="number"
-              min={0}
-              max={100}
-              value={f.ritenutaPercento}
-              onChange={(e) => set({ ritenutaPercento: num(e.target.value, f.ritenutaPercento) })}
+            <CampoNumero
+              valore={f.ritenutaPercento}
+              onCambia={(v) => set({ ritenutaPercento: Math.min(100, v) })}
               style={{ width: 120 }}
             />
             <span className="aiuto">Percentuale ritenuta (es. 20%).</span>
@@ -565,12 +553,9 @@ function SezioneFiscale({ imp, aggiorna }: { imp: Impostazioni; aggiorna: (m: Pa
               <input type="checkbox" checked={f.cassaAttiva} onChange={() => set({ cassaAttiva: !f.cassaAttiva })} />
               Cassa previdenziale / rivalsa attiva di default
             </label>
-            <input
-              type="number"
-              min={0}
-              max={100}
-              value={f.cassaPercento}
-              onChange={(e) => set({ cassaPercento: num(e.target.value, f.cassaPercento) })}
+            <CampoNumero
+              valore={f.cassaPercento}
+              onCambia={(v) => set({ cassaPercento: Math.min(100, v) })}
               style={{ width: 120 }}
             />
             <span className="aiuto">Percentuale cassa/contributo (es. 4%); di norma concorre alla base IVA.</span>
@@ -581,24 +566,18 @@ function SezioneFiscale({ imp, aggiorna }: { imp: Impostazioni; aggiorna: (m: Pa
       <div className="campo">
         <label>Marca da bollo</label>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <input
-            type="number"
-            min={0}
-            step="0.01"
-            value={f.bolloImporto}
-            onChange={(e) => set({ bolloImporto: num(e.target.value, f.bolloImporto) })}
+          <CampoNumero
+            valore={f.bolloImporto}
+            onCambia={(v) => set({ bolloImporto: v })}
             style={{ width: 110 }}
-            aria-label="Importo bollo in euro"
+            etichetta="Importo bollo in euro"
           />
           <span className="aiuto">€ importo</span>
-          <input
-            type="number"
-            min={0}
-            step="0.01"
-            value={f.bolloSoglia}
-            onChange={(e) => set({ bolloSoglia: num(e.target.value, f.bolloSoglia) })}
+          <CampoNumero
+            valore={f.bolloSoglia}
+            onCambia={(v) => set({ bolloSoglia: v })}
             style={{ width: 120 }}
-            aria-label="Soglia bollo in euro"
+            etichetta="Soglia bollo in euro"
           />
           <span className="aiuto">€ soglia</span>
         </div>
@@ -609,12 +588,9 @@ function SezioneFiscale({ imp, aggiorna }: { imp: Impostazioni; aggiorna: (m: Pa
         <>
           <div className="campo">
             <label>Coefficiente di redditività (%)</label>
-            <input
-              type="number"
-              min={0}
-              max={100}
-              value={f.coefficienteForfettario}
-              onChange={(e) => set({ coefficienteForfettario: num(e.target.value, f.coefficienteForfettario) })}
+            <CampoNumero
+              valore={f.coefficienteForfettario}
+              onCambia={(v) => set({ coefficienteForfettario: Math.min(100, v) })}
               style={{ width: 120 }}
             />
             <p className="aiuto">Collegato al codice ATECO/attività; uso indicativo nel preventivo.</p>

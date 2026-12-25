@@ -19,6 +19,7 @@ import {
   tecnicaInUnita
 } from '../geometry/quotaTecnica';
 import { distanza } from '../geometry/punti';
+import { analizzaMisura } from '../utils/format';
 
 type CalibFoto = Pick<Foto, 'scala' | 'piano'>;
 
@@ -46,8 +47,11 @@ function CampoValoreTecnico({
   }, [valore]);
   const conferma = () => {
     const pulito = testo.trim().replace(',', '.');
-    const v = pulito === '' ? null : Number(pulito);
-    if (v !== null && Number.isNaN(v)) {
+    const numero = Number(pulito);
+    // un numero (anche sotto zero: l'ordinata ce l'ha) oppure un conto, come in
+    // tutti gli altri campi di misura
+    const v = pulito === '' ? null : Number.isFinite(numero) ? numero : analizzaMisura(testo);
+    if (v === null && pulito !== '') {
       setTesto(testoDi(valore)); // ripristina l'ultimo valore valido
       return;
     }
