@@ -27,9 +27,10 @@ export function VisoreSvg({ svg }: { svg: string }) {
   const misura = useMemo(() => dimensioniDisegno(misureSvg(svg)), [svg]);
 
   const scatolaRef = useRef<HTMLDivElement>(null);
-  const [scala, setScala] = useState(1);
-  const [dx, setDx] = useState(0);
-  const [dy, setDy] = useState(0);
+  // ingrandimento e posizione cambiano insieme: fra un disegno e l'altro
+  // arrivano più movimenti (uno per dito), e ognuno parte da dove è arrivato
+  // quello prima
+  const [{ scala, dx, dy }, setVista] = useState({ scala: 1, dx: 0, dy: 0 });
   const [leggibile, setLeggibile] = useState(true);
   /** scala a cui il disegno sta tutto dentro: partenza e ritorno */
   const adattoRef = useRef(1);
@@ -49,9 +50,7 @@ export function VisoreSvg({ svg }: { svg: string }) {
     const buona = s > 0 && Number.isFinite(s) ? s : 1;
     adattoRef.current = buona;
     toccato.current = false;
-    setScala(buona);
-    setDx(0);
-    setDy(0);
+    setVista({ scala: buona, dx: 0, dy: 0 });
   };
 
   // all'apertura, e quando la finestra cambia forma (rotazione del telefono),
@@ -69,19 +68,18 @@ export function VisoreSvg({ svg }: { svg: string }) {
   }, [pulito, misura.larghezza, misura.altezza]);
 
   /** ingrandisce tenendo fermo il punto sotto le dita */
-  const zoom = (fattore: number, cx?: number, cy?: number) => {
+  const zoom = (fattore: number, cx?: number, cy?: number) => zoomA((s) => s * fattore, cx, cy);
+  const zoomA = (nuovaDa: (s: number) => number, cx?: number, cy?: number) => {
     const scatola = scatolaRef.current;
     if (!scatola) return;
     const r = scatola.getBoundingClientRect();
     const px = (cx ?? r.left + r.width / 2) - r.left - r.width / 2;
     const py = (cy ?? r.top + r.height / 2) - r.top - r.height / 2;
     toccato.current = true;
-    setScala((s) => {
-      const nuova = Math.min(MAX, Math.max(MIN, s * fattore));
-      const k = nuova / s;
-      setDx((v) => px - (px - v) * k);
-      setDy((v) => py - (py - v) * k);
-      return nuova;
+    setVista((v) => {
+      const nuova = Math.min(MAX, Math.max(MIN, nuovaDa(v.scala)));
+      const k = nuova / v.scala;
+      return { scala: nuova, dx: px - (px - v.dx) * k, dy: py - (py - v.dy) * k };
     });
   };
 
@@ -105,13 +103,12 @@ export function VisoreSvg({ svg }: { svg: string }) {
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       if (d > 0 && gesto.current.distanza > 0) {
         const obiettivo = (gesto.current.scala * d) / gesto.current.distanza;
-        zoom(obiettivo / scala, (a.x + b.x) / 2, (a.y + b.y) / 2);
+        zoomA(() => obiettivo, (a.x + b.x) / 2, (a.y + b.y) / 2);
       }
       return;
     }
     toccato.current = true;
-    setDx((v) => v + (nuovo.x - vecchio.x));
-    setDy((v) => v + (nuovo.y - vecchio.y));
+    setVista((v) => ({ ...v, dx: v.dx + (nuovo.x - vecchio.x), dy: v.dy + (nuovo.y - vecchio.y) }));
   };
 
   const su = (e: React.PointerEvent) => {

@@ -1358,71 +1358,85 @@ function closedDoorLeaf(g,S) {
   return {x,y,w:S,h,points,topEdges,surfaces,gap:3,leafSeals,unseatedLeafSeals:unseatedLeafSeals.map(seal=>seal.key),type:door.type,mirrored,contact,bearingContact:main||null,contacts,clearance,intermediateGap,projectionSide:mirrored?'I':'E',frontProjection,bearing,stopTarget:doorStopTarget(),reference:door.reference,closure:door.closure,referencePlane:mirrored?g.backPlane:g.frontPlane,requestedProjection:g.leafProjection,stopKey:target?edgeStateKey(target.part,target.index):null,warning};
 }
 
-function frameQuoteError() {
-  const p = draft().p, jt = model().jamb, ct = model().casing;
+// Con `asked` (la quota che la guida sta chiedendo) contano solo le quote già
+// misurate: le altre sono ancora valori di esempio, verranno chieste dopo, e non
+// devono fermare la guida su una misura giusta.
+function frameQuoteError(asked = null) {
+  const p = draft().p, jt = model().jamb, ct = model().casing, measured = draft().measured || {};
+  const wrong = (bad, ...keys) => bad && (asked === null || keys.every(key => key === asked || measured[key]));
   if (!Object.values(p).every(Number.isFinite)) return 'Completa tutte le quote.';
-  const depth = jt === 'extension' ? p.E+p.I : p.D;
-  if (depth < 1 || depth > 500 || p.s <= 0 || p.s > 150 ||
-      jt === 'extension' && (p.E <= 0 || p.I <= 0 || p.sI <= 0 || p.sI > 150)) {
+  const split = jt === 'extension', depth = split ? p.E+p.I : p.D, depthKeys = split ? ['E','I'] : ['D'];
+  if (wrong(depth < 1 || depth > 500, ...depthKeys) || wrong(p.s <= 0 || p.s > 150, 's') ||
+      split && (wrong(p.E <= 0, 'E') || wrong(p.I <= 0, 'I') || wrong(p.sI <= 0 || p.sI > 150, 'sI'))) {
     return 'Verifica profondità e spessore di stipite e imbotte.';
   }
-  if (jt === 'double' && !(0 < p.P1 && p.P1 < p.P2 && p.P2 < depth && p.b1 > 0 && p.b2 > 0)) {
+  if (jt === 'double' && (wrong(!(0 < p.P1), 'P1') || wrong(!(p.P1 < p.P2), 'P1', 'P2') || wrong(!(p.P1 < depth), 'P1', 'D') ||
+      wrong(!(p.P2 < depth), 'P2', 'D') || wrong(!(p.b1 > 0), 'b1') || wrong(!(p.b2 > 0), 'b2'))) {
     return 'Le battute richiedono P1 < P2, entrambe entro la profondità D, e altezze positive.';
   }
-  if (!['plain','double','extension'].includes(jt) && !(p.P > 0 && p.P < depth && p.b > 0)) {
+  if (!['plain','double','extension'].includes(jt) &&
+      (wrong(!(p.P > 0), 'P') || wrong(!(p.P < depth), 'P', 'D') || wrong(!(p.b > 0), 'b'))) {
     return 'La posizione P deve essere compresa nella profondità D. L’altezza b deve essere positiva.';
   }
   for (const side of ['E','I']) {
     if (!offsetAllowed(ct, side)) continue;
     const e = p['e'+side], width = side === 'E' ? p.A : p.B;
-    const thick = side === 'E' ? p.s : jt === 'extension' ? p.sI
-      : p.s + (jt === 'plain' ? 0 : jt === 'double' ? p.b1 + p.b2 : p.b);
-    if (!(e < thick && -e < width)) {
+    if (wrong(!(e < offsetRoom(side)), 'e'+side) || wrong(!(-e < width), 'e'+side, side === 'E' ? 'A' : 'B')) {
       return 'La distanza e' + side + ' del coprifilo ' + (side === 'E' ? 'esterno' : 'interno') +
         ' deve essere minore dello spessore dello stipite (se arretrato) o della larghezza del coprifilo (se sporgente).';
     }
   }
   for (const side of ['E','I']) {
     if(ct==='none')continue;
-    const width = side === 'E' ? p.A : p.B, t = p['t'+side];
+    const widthKey = side === 'E' ? 'A' : 'B', tKey = 't'+side, width = p[widthKey], t = p[tKey];
     const name = side === 'E' ? 'esterno' : 'interno';
-    if (width <= 0 || width > 500 || t <= 0 || t > 150) return 'Verifica larghezza e spessore del coprifilo '+name+'.';
+    if (wrong(width <= 0 || width > 500, widthKey) || wrong(t <= 0 || t > 150, tKey)) return 'Verifica larghezza e spessore del coprifilo '+name+'.';
     if (isRound(ct) || ct === 'bevel') {
-      const key = (isRound(ct)?'R':'C') + side;
-      const a=p[key+'1'], b=p[key+'2'];
-      const v1 = isRound(ct) ? a : p['Y'+side+'1'];
-      const v2 = isRound(ct) ? b : p['Y'+side+'2'];
-      if (a <= 0 || b <= 0 || a >= t || b >= t || v1 <= 0 || v2 <= 0 || v1+v2 >= width) {
+      const cut = [1,2].map(i => (isRound(ct)?'R':'C')+side+i), high = isRound(ct) ? cut : ['Y'+side+'1','Y'+side+'2'];
+      if (cut.some(k => wrong(p[k] <= 0 || p[k] >= t, k, tKey)) || high.some(k => wrong(p[k] <= 0, k)) ||
+          wrong(p[high[0]]+p[high[1]] >= width, ...high, widthKey)) {
         return 'Raccordi o smussi oltre i limiti del coprifilo '+name+'.';
       }
     }
     if (ct === 'mould') {
-      const keys = ['Z','H','G'].flatMap(k=>[k+side+'1',k+side+'2']);
-      const extent = p['Z'+side+'1']+p['H'+side+'1']+p['Z'+side+'2']+p['H'+side+'2'];
-      if (keys.some(k=>p[k]<=0) || extent>=width || p['G'+side+'1']>=t || p['G'+side+'2']>=t) {
+      const spans = ['Z','H'].flatMap(k=>[k+side+'1',k+side+'2']), deep = ['G'+side+'1','G'+side+'2'];
+      if ([...spans,...deep].some(k=>wrong(p[k]<=0,k)) || wrong(spans.reduce((sum,k)=>sum+p[k],0)>=width,...spans,widthKey) ||
+          deep.some(k=>wrong(p[k]>=t,k,tKey))) {
         return 'Controlla posizione, altezza e profondità delle gole del coprifilo '+name+'.';
       }
     }
-    if (ct === 'stepped' && !(p['F'+side]>0 && p['U'+side]>0 &&
-      p['F'+side]+p['U'+side]<width && p['K'+side]>0 && p['K'+side]<t)) {
+    if (ct === 'stepped' && (['F'+side,'U'+side,'K'+side].some(k=>wrong(!(p[k]>0),k)) ||
+        wrong(!(p['F'+side]+p['U'+side]<width),'F'+side,'U'+side,widthKey) || wrong(!(p['K'+side]<t),'K'+side,tKey))) {
       return 'Le quote dei gradini devono rientrare nel coprifilo '+name+'.';
     }
-    const delta = jt === 'plain' ? 0 : jt === 'extension' ? p.sI - p.s : jt === 'double' ? p.b1 + p.b2 : p.b;
-    const stepE = jt === 'standard' ? p.P : jt === 'double' ? p.P1 : jt === 'extension' ? p.E : depth / 2;
-    const stepI = jt === 'standard' ? p.P : jt === 'double' ? p.P2 : jt === 'extension' ? p.E : depth / 2;
-    const space = side === 'E' ? stepE : depth - stepI;
-    if (ct === 'overlap' && !(p['O'+side]>0 && p['O'+side]<space && p['V'+side]>0)) {
+    const delta = jt === 'plain' ? 0 : split ? p.sI - p.s : jt === 'double' ? p.b1 + p.b2 : p.b;
+    const stepKey = jt === 'standard' ? 'P' : jt === 'double' ? (side === 'E' ? 'P1' : 'P2') : split ? 'E' : null;
+    const step = stepKey ? p[stepKey] : depth / 2;
+    const space = side === 'E' ? step : depth - step, spaceKeys = [...(stepKey ? [stepKey] : []), ...(side === 'E' && stepKey ? [] : depthKeys)];
+    if (ct === 'overlap' && (wrong(!(p['O'+side]>0),'O'+side) || wrong(!(p['V'+side]>0),'V'+side) ||
+        wrong(!(p['O'+side]<space),'O'+side,...spaceKeys))) {
       return 'Il sormonto deve rientrare nel piano del coprifilo '+name+'.';
     }
     if (isTele(ct)) {
       const l=p['L'+side], n=p['N'+side], q=p['Q'+side], gx=p['Jx'+side], gy=p['Jy'+side];
       const s = p.s + (side==='I'?delta:0);
-      if (!(l>0 && n>0 && gx>=0 && gy>=0 && q>gy && q+n+gy<s && l+gx<space && q+n<width)) {
+      // Sul lato esterno la sede è scavata nello spessore di base, dietro la
+      // battuta: la incontra soltanto la sede dell'altro lato, non lo scalino.
+      const outside = side === 'E' && !split;
+      const room = outside ? depth - p.LI - p.JxI : space, roomKeys = outside ? ['LI', ...depthKeys] : spaceKeys;
+      if (wrong(!(l>0),'L'+side) || wrong(!(n>0),'N'+side) || wrong(!(gx>=0),'Jx'+side) || wrong(!(gy>=0),'Jy'+side) ||
+          wrong(!(q>gy),'Q'+side) || wrong(!(q+n+gy<s),'Q'+side,'N'+side) || wrong(!(l+gx<room),'L'+side,...roomKeys) ||
+          wrong(!(q+n<width),'Q'+side,'N'+side,widthKey)) {
         return 'Verifica aletta e giochi della sede sul lato '+name+'.';
       }
     }
   }
   return '';
+}
+// Spessore del telaio contro cui il coprifilo può arretrare.
+function offsetRoom(side) {
+  const p = draft().p, jt = model().jamb;
+  return side === 'E' ? p.s : jt === 'extension' ? p.sI : p.s + (jt === 'plain' ? 0 : jt === 'double' ? p.b1 + p.b2 : p.b);
 }
 function valid() {return frameQuoteError() === '';}
 
@@ -3290,7 +3304,12 @@ const DOOR_BOTTOMS_SINGLE = [
   {id:'bare',name:'A filo porta',note:'Il foglio si ferma allo spigolo, il bordo resta scoperto'}
 ];
 function doorBottomOptions(){return doorFaces.filter(([key])=>isDoorFaceCovered(key)).length===1?DOOR_BOTTOMS_SINGLE:DOOR_BOTTOMS;}
-function casingSeatNeed(p,m,side='E') {return m.casing==='telescopic'?p['L'+side]+p['Jx'+side]+.1:m.casing==='overlap'?p['O'+side]+.1:.1;}
+function casingSeatNeed(p,m,side='E') {return m.casing==='telescopic'&&m.jamb==='extension'?p['L'+side]+p['Jx'+side]+.1:m.casing==='overlap'?p['O'+side]+.1:.1;}
+// Una battuta PROPOSTA (mai una misurata) resta dentro lo stipite.
+function proposedStop(stop,p,m) {
+  const depth=m.jamb==='extension'?p.E+p.I:p.D;
+  return Math.max(casingSeatNeed(p,m),Math.min(depth-casingSeatNeed(p,m,'I'),stop));
+}
 // Bordo dell'anta, profilo del telaio e complanarità sono indipendenti.
 // I valori iniziali sono esempi modificabili, non misure normalizzate.
 const DOOR_CLOSURES=[
@@ -3315,7 +3334,18 @@ const DOOR_SOURCES=[
   ['Cover Styl · FAQ su giunzioni e dimensioni delle bobine','https://coverstyl.com/en/faq/']
 ];
 function doorLip() {return door.lip;}
-function doorRebateAt() {return door.rebateAt==null?door.thickness/2:door.rebateAt;}
+function doorRebateAt() {return door.rebateAt==null?proposedRebateAt():door.rebateAt;}
+// Finché non è misurato, il primo scalino sta a metà spessore. Se però l'anta
+// batte sul coprifilo, dietro lo scalino deve restare anta per lo spessore del
+// coprifilo e per arrivare alla battuta dello stipite.
+function proposedRebateAt() {
+  const half=door.thickness/2;
+  if(doorStopTarget()!=='casing'||door.fitBasis==='frame')return half;
+  const p=draft().p,behind=(door.type==='double'?doorRebateAt2():door.thickness)-p.tE;
+  if(!(behind>0))return half;
+  const room=behind-Math.max(5,casingSeatNeed(p,model()));
+  return room>=half?half:room>=1?Math.floor(room):floorMeasureLimit(behind/2);
+}
 function doorRebateAt2() {return door.rebateAt2==null?door.thickness*.75:door.rebateAt2;}
 function doorTotalRebate() {return steppedDoor()?doorLip()+(door.type==='double'?door.lip2:0):0;}
 // Un unico profilo fisico dell'anta per sezione chiusa, sviluppo e tagli.
@@ -3503,8 +3533,6 @@ function casingFitPairs() {
 function syncCasingFit() {
   door.reference='casing';
   const p=draft().p,basis=door.fitBasis,pairs=casingFitPairs(),back=pairs.find(pair=>pair.at==='thickness');
-  if(basis!=='frame'&&door.type==='double'&&model().jamb==='double'&&door.rebateAt==null)
-    door.rebateAt=Math.min(door.thickness/2,doorRebateAt2()-p.tE-Math.max(5,casingSeatNeed(p,model())));
   // Il primo scalino chiude sul frontale del coprifilo. Le altre quote
   // dipendono soltanto dalla fonte di misura scelta esplicitamente.
   if(basis==='frame'&&back)door.rebateAt=door.thickness-p.tE-p[back.p];
@@ -3512,7 +3540,7 @@ function syncCasingFit() {
   if(basis==='frame')pairs.forEach(pair=>{if(pair.height)door[pair.height]=p[pair.b];if(pair.at!=='thickness')door[pair.at]=p[pair.p]-front;});
   else pairs.forEach(pair=>{
     if(pair.height&&!draft().measured?.[pair.b])p[pair.b]=door[pair.height];
-    if(!draft().measured?.[pair.p])p[pair.p]=front+(pair.at==='thickness'?door.thickness:doorRebateAt2());
+    if(!draft().measured?.[pair.p])p[pair.p]=proposedStop(front+(pair.at==='thickness'?door.thickness:doorRebateAt2()),p,model());
   });
   if(model().jamb==='double'&&door.type==='lip'&&basis!=='frame'&&!draft().measured?.P2&&p.P2<=p.P1)p.P2=p.P1+(base.P2-base.P1);
   const depth=model().jamb==='extension'?p.E+p.I:p.D,plane=doorReferencePlanes(p,model(),depth).front;
@@ -3693,8 +3721,9 @@ function positionDoorStop(p,m,measured=p===draft().p?draft().measured:{}) {
   const depth=m.jamb==='extension'?p.E+p.I:p.D;
   const side=m.jamb==='extension'&&p.sI<p.s?'I':'E',planes=doorReferencePlanes(p,m,depth);
   const reach=doorBearingReach();
-  const stop=side==='I'?planes.back+projection-reach:planes.front-projection+reach;
+  let stop=side==='I'?planes.back+projection-reach:planes.front-projection+reach;
   if(!Number.isFinite(stop))return;
+  stop=proposedStop(stop,p,m);
   if(m.jamb==='extension') {p.E=stop;if(!measured?.I)p.I=depth-stop;}
   else if(m.jamb==='double'&&doorStopKey(m)==='P1') {
     const spacing=p.P2>p.P1?p.P2-p.P1:base.P2-base.P1;p.P1=stop;
@@ -3923,6 +3952,21 @@ function isDoorFaceCovered(face) {
   return door.covered[face] !== false;
 }
 
+// Quale misura dell'anta non va, con il suo valore (solo il testo: decide validDoor).
+function doorMeasureError() {
+  const {width: L, height: H, thickness: S} = door, between = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
+  if (!between(L, 1e-9, 10000)) return 'la larghezza deve stare fra 1 e 10000 mm.';
+  if (!between(H, 1e-9, 10000)) return 'l’altezza deve stare fra 1 e 10000 mm.';
+  if (!between(S, 1e-9, 300)) return 'lo spessore deve stare fra 1 e 300 mm.';
+  if (!between(door.margin, 0, 200)) return 'l’abbondanza deve stare fra 0 e 200 mm.';
+  if (steppedDoor()) {
+    if (!(doorRebateAt() > 0 && doorRebateAt() < S)) return `il primo scalino nello spessore (${fmt(doorRebateAt())} mm) deve essere minore dello spessore dell’anta (${fmt(S)} mm).`;
+    if (!between(doorLip(), 1e-9, 100)) return 'il primo scalino deve stare fra 0,1 e 100 mm.';
+    if (!(2 * doorTotalRebate() < L && doorTotalRebate() < H)) return `gli scalini (${fmt(doorTotalRebate())} mm) sono troppo grandi per un’anta di ${fmt(L)} × ${fmt(H)} mm.`;
+  }
+  if (door.type === 'round' && !(door.radius > 0 && 2 * door.radius <= S)) return `il raggio (${fmt(door.radius)} mm) non può superare metà dello spessore dell’anta (${fmt(S)} mm).`;
+  return '';
+}
 function validDoor() {
   const {width: L, height: H, thickness: S, type} = door;
   const base = [L, H].every(value => Number.isFinite(value) && value > 0 && value <= 10000)
@@ -4023,7 +4067,7 @@ function allDoorRows() {
   if(state.leafCount!==2)return doorFaces.some(([key])=>isDoorFaceCovered(key))?doorRows():[];
   return eachLeaf(index=>{const both=doorFilmPlan().both;return doorFaces.some(([key])=>isDoorFaceCovered(key))?doorRows().map(row=>({...row,id:'leaf'+(index+1)+':'+row.id,name:leafName(index)+row.name.slice(4),leafIndex:index,bothFaces:both})):[];}).flat();
 }
-function invalidLeaf() {return eachLeaf(index=>doorFaces.some(([key])=>isDoorFaceCovered(key))&&!validDoor()?{index,name:leafName(index),error:doorProfileError()||'Verifica le misure e le abbondanze.'}:null).find(Boolean)||null;}
+function invalidLeaf() {return eachLeaf(index=>doorFaces.some(([key])=>isDoorFaceCovered(key))&&!validDoor()?{index,name:leafName(index),error:doorProfileError()||doorMeasureError()||'Verifica le misure e le abbondanze.'}:null).find(Boolean)||null;}
 
 function area(rows) {
   return rows.reduce((sum, row) => sum + row.width * row.height, 0) / 1e6;
@@ -4435,7 +4479,7 @@ function drawDoor() {
   const ok = validDoor();
   const fitWarning = ok ? fitGeometryError() : '';
   $('[data-out=door-error]').hidden = ok && !fitWarning;
-  $('[data-out=door-error]').textContent=ok?'Avviso: '+fitWarning+' Controlla le misure di anta e stipite; i tagli della pellicola restano validi.':doorProfileError()||'Verifica larghezza, altezza, spessore, scalini, raggio e abbondanza dell’anta.';
+  $('[data-out=door-error]').textContent=ok?'Avviso: '+fitWarning+' Controlla le misure di anta e stipite; i tagli della pellicola restano validi.':doorProfileError()||doorMeasureError()||'Verifica larghezza, altezza, spessore, scalini, raggio e abbondanza dell’anta.';
   const countLabel = $('[data-out=door-piece-count]');
   const sizeLabel = $('[data-out=door-piece-size]');
   const list = $('.mt-door-rows');
@@ -4662,6 +4706,7 @@ function openPad(sel, seq, anchor) {
   if (!pad.seq.includes(sel)) pad.seq = [sel, ...pad.seq];
   pad.buffer = input.value === '' ? '' : measureInput(Number(input.value));
   pad.fresh = true;
+  if (activePanel !== 'job') typedStart();
   const m = /^\[data-dim="(.+)"\]$/.exec(sel);
   focusKey = m ? m[1] : null;
   const wasHidden = padEl.hidden;
@@ -4713,6 +4758,7 @@ function renderPad() {
   box.textContent = err;
 }
 function commit() {
+  if (activePanel !== 'job') { typedRewind(); if (typed.after !== typed.before) sync(); }
   const input = inputOf(pad.sel);
   if (!input) return;
   const v = pad.buffer.replace(',', '.');
@@ -4720,6 +4766,7 @@ function commit() {
   input.dispatchEvent(new Event('input', {bubbles: true}));
   renderPad();
   refreshAfterEdit();
+  if (activePanel !== 'job') typedDone();
 }
 function press(key) {
   const input = inputOf(pad.sel);
@@ -5113,6 +5160,13 @@ function wizGo(delta) {
   wiz.bufFor = null;
   renderWizard();
 }
+// Scelta fatta: la guida va avanti da sola, ma di un passo solo. Con un doppio
+// tocco, o con «Avanti» subito dopo, si saltava la domanda che veniva dopo.
+function wizAuto() {
+  const at = wiz.stepId;
+  clearTimeout(wiz.timer);
+  wiz.timer = setTimeout(() => { if (wiz.stepId === at) wizGo(1); }, 180);
+}
 function renderWizard() {
   mirrorSharedLeaf();
   let steps = wizSteps();
@@ -5145,7 +5199,7 @@ function renderWizard() {
   next.textContent = 'Avanti';
   next.disabled = false;
   const grid = (cls) => { const g = document.createElement('div'); g.className = 'mt-wiz-grid' + (cls ? ' ' + cls : ''); body.append(g); return g; };
-  const auto = () => setTimeout(() => wizGo(1), 180);
+  const auto = wizAuto;
   if(step==='apertura'){
     const pickHand=id=>{wiz.handleSide=id;state.handleSide=id;state.handleChosen=true;};
     surveyOptions(body,[{id:'left',name:'Maniglia a sinistra'},{id:'right',name:'Maniglia a destra'}],wiz.handleSide,pickHand,id=>openingHandFigure(id));
@@ -5268,13 +5322,18 @@ function gasketWizardSteps() {
   const typicalKey=typical?edgeStateKey(typical.part,typical.index):null;
   const anyFrameGasket=()=>sealG.parts.some(part=>part.edges.some((edge,i)=>gasketAt(part,i)));
   const leafHasSeal=()=>Object.keys(leafProfileOptions().gaskets||{}).length>0;
-  const rebates=new Set(rebateEdges(sealG).map(entry=>edgeStateKey(entry.part,entry.index)));
-  frameStopSurfaces(sealG).filter(entry=>frameGasketAllowed(entry.part,entry.index,pressed)).forEach(entry => {
+  // Il gradino fra stipite e imbotte, non le teste lasciate scoperte dai coprifili.
+  const rebates=new Set(rebateEdges(sealG).filter(({edge})=>edge.a[0]>1e-6&&edge.a[0]<sealG.depth-1e-6).map(entry=>edgeStateKey(entry.part,entry.index)));
+  frameStopSurfaces(sealG).forEach(entry => {
+    // La larghezza della battuta si chiede sempre; la guarnizione solo dove
+    // l'anta arriva davvero. Se dipendesse anche lei dal contatto, il passo
+    // sparirebbe mentre si scrive: «1» per arrivare a «12» è già troppo poco.
+    const allowed=frameGasketAllowed(entry.part,entry.index,pressed);
     const key = entry.part.key, index = entry.index, gasketKey=edgeStateKey(entry.part,index),id=gasketKey;
     const decisions=draft().gasketChoices||(draft().gasketChoices={});
     // Proposta iniziale: la guarnizione più comune, una sola, sulla battuta
     // dove appoggia l'anta. Le altre battute partono senza: si aggiungono a mano.
-    if(draft().frameSealWanted!==false&&!Object.hasOwn(decisions,gasketKey)&&gasketKey===typicalKey&&!anyFrameGasket()&&!leafHasSeal()){
+    if(allowed&&draft().frameSealWanted!==false&&!Object.hasOwn(decisions,gasketKey)&&gasketKey===typicalKey&&!anyFrameGasket()&&!leafHasSeal()){
       if(setGasket(entry.part,index,{full:true,depth:0}))decisions[gasketKey]=true;
     }
     const ref={key,index,surfaceKey:gasketKey},editingDraft=draft(),current=()=>draft()===editingDraft?gasketReference(ref):null;
@@ -5293,7 +5352,11 @@ function gasketWizardSteps() {
         else draft().p.sI = draft().p.s + Math.sign(target.edge.b[1] - target.edge.a[1]) * value;
         (draft().measured||(draft().measured={}))[quote?quote.key:'sI']=true;
         syncFitGeometry();clearFrameSealConflicts();sync();
-      }});
+      },
+      // Confermata senza riscriverla, è misurata lo stesso: gli scalini
+      // dell'anta, chiesti dopo, non devono cambiarla.
+      confirm:()=>{(draft().measured||(draft().measured={}))[quote?quote.key:'sI']=true;}});
+    if(!allowed)return;
     steps.push({...common, id: 'guarnizione-presenza-' + id, title:'C’è la guarnizione sullo stipite?'+(model().jamb==='double'?' · '+entry.label:''),choice: 'gasketPresence',
       q: '',
       present: () => !!current()?.gasket,
@@ -5362,20 +5425,20 @@ function leafGasketWizardSteps() {
 function singleMeasureSteps(includeFrame=true) {
   const steps = [
     {id: 'luceW', title: 'Luce minima: larghezza', q: 'Misura il punto più stretto fra gli stipiti, sulla loro parte più spessa. Non misurare fra i coprifili.', fig: 'luceW',
-      get: () => inputNum('[data-luce="W"]'), set: v => setInput('[data-luce="W"]', v), min: 100},
+      get: () => inputNum('[data-luce="W"]'), set: v => setInput('[data-luce="W"]', v), min: 100, max: 10000},
     {id: 'luceH', title: state.hasHead===false?'Montanti: altezza':'Luce minima: altezza', q: '', fig: 'luceH',
-      get: () => inputNum('[data-luce="H"]'), set: v => setInput('[data-luce="H"]', v), min: 100},
+      get: () => inputNum('[data-luce="H"]'), set: v => setInput('[data-luce="H"]', v), min: 100, max: 10000},
     ...(includeFrame&&state.asym?.side?['E','I'].filter(side=>side==='E'||model().casing!=='none').map(side=>({id:'telaio-asym'+side,
       title:'Coprifilo '+(side==='E'?'esterno':'interno')+' · lato '+(state.asym.side==='handle'?'maniglia':'cerniere'),
       q:'Misura la larghezza del coprifilo diverso.',fig:'asym',asymSide:side,
       get:()=>state.asym[side],set:v=>{state.asym[side]=v;update();},min:1,max:500})):[]),
     {id: 'antaTipo', title: 'Anta: bordo', q: 'Scegli la sagoma del bordo di legno, senza comprendere la gomma. La guarnizione dell’anta si rileva a parte.', choice: 'door'},
     {id: 'antaL', title: 'Anta: larghezza', q: 'Misura la faccia più grande, comprese le battute.', fig: 'antaL',
-      get: () => doorFaceSizes().front.width, confirm:useOuterDoorSizeBasis, set: v => {useOuterDoorSizeBasis();setInput('[data-door="width"]',v);}, min: 1},
+      get: () => doorFaceSizes().front.width, confirm:useOuterDoorSizeBasis, set: v => {useOuterDoorSizeBasis();setInput('[data-door="width"]',v);}, min: 1, max: 10000},
     {id: 'antaH', title: 'Anta: altezza', q: 'Misura la faccia più grande, comprese le battute.', fig: 'antaH',
-      get: () => doorFaceSizes().front.height, confirm:useOuterDoorSizeBasis, set: v => {useOuterDoorSizeBasis();setInput('[data-door="height"]',v);}, min: 1},
+      get: () => doorFaceSizes().front.height, confirm:useOuterDoorSizeBasis, set: v => {useOuterDoorSizeBasis();setInput('[data-door="height"]',v);}, min: 1, max: 10000},
     {id: 'antaS', title: 'Anta: spessore', q: 'Misura lo spessore dell’anta sul bordo.', fig: 'antaS',
-      get: () => inputNum('[data-door="thickness"]'), set: v => setInput('[data-door="thickness"]', v), min: 1}
+      get: () => inputNum('[data-door="thickness"]'), set: v => setInput('[data-door="thickness"]', v), min: 1, max: 300}
   ];
   // Procedura standard: anta e stipite si misurano sempre entrambi, ciascuno per conto suo.
   if(steppedDoor())steps.splice(3,0,...(model().casing!=='none'?[{id:'antaDestinazione',title:'Dove appoggia la battuta dell’anta?',choice:'doorTarget',q:''}]:[]));
@@ -5387,12 +5450,12 @@ function singleMeasureSteps(includeFrame=true) {
     steps.splice(2,0,...fields);
   }
   if (steppedDoor()&&!leafFieldDerived('lip')) steps.push({id: 'antaLb', title: 'Anta: primo scalino', q:'', fig: 'antaLb',
-    get: () => doorLip(), set: v => setInput('[data-door="lip"]', v), min: .1});
+    get: () => doorLip(), set: v => setInput('[data-door="lip"]', v), min: .1, max: 100});
   if (steppedDoor()&&!leafFieldDerived('rebateAt')) steps.push({id:'antaSb',title:'Anta: primo scalino nello spessore',
     q:'',fig:'antaSb',
     get:()=>doorRebateAt(),set:v=>setInput('[data-door="rebateAt"]',v),min:.1,max:floorMeasureLimit((door.type==='double'?doorRebateAt2():door.thickness)-.01)});
   if (door.type === 'round') steps.push({id: 'antaR', title: 'Anta: raggio', q: 'Che raggio ha lo spigolo del bordo?', fig: 'antaR',
-    get: () => inputNum('[data-door="radius"]'), set: v => setInput('[data-door="radius"]', v), min: .1});
+    get: () => inputNum('[data-door="radius"]'), set: v => setInput('[data-door="radius"]', v), min: .1, max: floorMeasureLimit(door.thickness/2)});
   if(door.type==='double'&&!leafFieldDerived('lip2'))steps.push(
     {id:'antaLb2',title:'Anta: secondo scalino',q:'',fig:'antaLb2',min:.01,max:100,
       get:()=>door.lip2,set:value=>setInput('[data-door="lip2"]',value)},
@@ -5417,11 +5480,16 @@ function singleMeasureSteps(includeFrame=true) {
   if(rebateEdges().length&&door.fitBasis!=='leaf'){
     const pairs=fitPairs(),keys=door.fitBasis==='frame'||door.fitBasis==='both'?pairs.map(pair=>pair.p):model().jamb==='double'?['P1','P2']:[doorStopKey()];
     (keys.length?keys:[doorStopKey()]).forEach((key,index)=>{
-      const pair=pairs.find(pair=>pair.p===key),front=fitFront(),other=pairs.filter(item=>item.p!==key);
-      const minimum=Math.max(.01,front+.01,...other.filter(item=>draft().p[item.p]<draft().p[key]).map(item=>draft().p[item.p]+.01));
-      const maximum=Math.min((model().jamb==='extension'?draft().p.E+draft().p.I:draft().p.D)-.01,door.fitBasis==='frame'?front+door.thickness-(pair?.at==='thickness'?0:.01):Infinity,...other.filter(item=>draft().p[item.p]>draft().p[key]).map(item=>draft().p[item.p]-.01));
+      const pair=pairs.find(pair=>pair.p===key),front=fitFront();
+      // Le due battute si chiedono in ordine: la seconda sta oltre la prima. La
+      // prima non è limitata dalla seconda, che si misura subito dopo.
+      const minimum=Math.max(.01,front+.01,key==='P2'?draft().p.P1+.01:0);
+      const maximum=Math.min((model().jamb==='extension'?draft().p.E+draft().p.I:draft().p.D)-.01,door.fitBasis==='frame'?front+door.thickness-(pair?.at==='thickness'?0:.01):Infinity);
       steps.push({id:'telaioArresto'+(index?'-'+key:''),title:'Posizione della battuta · '+key,q:'',fig:'closureStop',framePosition:key,stopKey:pair?.stop,
-        get:()=>draft().p[key],set:value=>{draft().p[key]=value;(draft().measured||(draft().measured={}))[key]=true;draft().seatAuto=false;syncFitGeometry();clearFrameSealConflicts();sync();},
+        get:()=>draft().p[key],set:value=>{const p=draft().p,gap=p.P2-p.P1;p[key]=value;(draft().measured||(draft().measured={}))[key]=true;draft().seatAuto=false;
+          if(key==='P1'&&model().jamb==='double'&&!(p.P2>value)){p.P2=Math.max(value+.01,proposedStop(value+(gap>0?gap:base.P2-base.P1),p,model()));delete draft().measured.P2;}
+          syncFitGeometry();clearFrameSealConflicts();sync();},
+        validate:()=>!frameQuoteError(key),error:()=>frameQuoteError(key),
         confirm:()=>{(draft().measured||(draft().measured={}))[key]=true;draft().seatAuto=false;},min:door.fitBasis==='both'&&pair?draft().p[key]:ceilMeasureLimit(minimum),max:door.fitBasis==='both'&&pair?draft().p[key]:floorMeasureLimit(maximum)});
     });
   }
@@ -5434,10 +5502,10 @@ function singleMeasureSteps(includeFrame=true) {
   if(includeFrame)steps.push(
     {id: 'abbMaesta', title: 'Abbondanza maestà', q: 'Quanto lasci in più a ogni estremità delle stecche, per lavorare con agio e sovrapporre le pellicole negli angoli?', fig: 'abbMaesta',
       get: () => { const pt = geometry().parts[0]; return partCut(pt).ends; },
-      set: v => { geometry().parts.forEach(pt => { partCut(pt); draft().cuts[pt.key].ends = v; }); update(); }, min: 0});
+      set: v => { geometry().parts.forEach(pt => { partCut(pt); draft().cuts[pt.key].ends = v; }); update(); }, min: 0, max: 200});
   steps.push(
     {id: 'abbAnta', title: 'Abbondanza anta', q: 'Quanto lasci in più su ogni lato dei tagli dell’anta?', fig: 'abbAnta',
-      get: () => inputNum('[data-door="margin"]'), set: v => setInput('[data-door="margin"]', v), min: 0}
+      get: () => inputNum('[data-door="margin"]'), set: v => setInput('[data-door="margin"]', v), min: 0, max: 200}
   );
   if(includeFrame)geometry().parts.forEach(part => ['start', 'end'].forEach(which => {
     const maximum = floorMeasureLimit(overLimit(part, which));
@@ -5468,7 +5536,7 @@ function singleMeasureSteps(includeFrame=true) {
       const key=quote.key;if(asked.has(key)||key==='s')return;asked.add(key); // s non si misura: resta solo nel disegno
       const offset=/^e[EI]$/.test(key),side=key.slice(-1),p=draft().p;
       if(offset&&!(Math.abs(p[key])>1e-9))return;
-      const outward=offset&&p[key]<0,thick=side==='E'?p.s:model().jamb==='extension'?p.sI:p.s+(model().jamb==='plain'?0:model().jamb==='double'?p.b1+p.b2:p.b);
+      const outward=offset&&p[key]<0;
       const label=offset?(outward?'sporgenza ':'arretramento ')+key:names[key]||quote.name.toLocaleLowerCase('it-IT')+' '+key;
       // Quote delle battute: dipendono dalle scelte sull'anta, quindi vanno dopo,
       // così una scelta non sposta all'indietro i passi della guida.
@@ -5476,9 +5544,14 @@ function singleMeasureSteps(includeFrame=true) {
         fig:'frameProfile',quoteKey:key,
         get:()=>offset?Math.abs(draft().p[key]):draft().p[key],
         confirm:()=>{(draft().measured||(draft().measured={}))[key]=true;},
-        set:value=>{draft().p[key]=offset&&draft().p[key]<0?-value:value;(draft().measured||(draft().measured={}))[key]=true;refreshDoorSeat();sync();},
-        min:.1,max:offset?floorMeasureLimit((outward?p[side==='E'?'A':'B']:thick)-.01):['D','I','A','B'].includes(key)?500:150,
-        validate:()=>!frameQuoteError(),error:()=>frameQuoteError()||''});
+        set:value=>{const p=draft().p;p[key]=offset&&p[key]<0?-value:value;(draft().measured||(draft().measured={}))[key]=true;
+          // Lo spessore di base non si chiede, serve solo al disegno: se il
+          // coprifilo è più arretrato, è lui che cresce (con l'imbotte).
+          const short=offset&&!outward?Math.ceil(value+1-offsetRoom(side)):0;
+          if(short>0){p.s+=short;if(model().jamb==='extension')p.sI+=short;}
+          refreshDoorSeat();sync();},
+        min:/^J/.test(key)?0:.1,max:offset?(outward?floorMeasureLimit(p[side==='E'?'A':'B']-.01):100):['D','I','A','B'].includes(key)?500:150,
+        validate:()=>!frameQuoteError(key),error:()=>frameQuoteError(key)});
     }));
     const at=steps.findIndex(step=>step.id==='antaTipo');
     steps.splice(at<0?steps.length:at,0,...quoteSteps);
@@ -6100,16 +6173,16 @@ function renderMeasure(m, last) {
   if(m.choice==='meeting'){
     const grid=choiceGrid(body,2);
     [['rebate','A battuta','l’attiva sormonta la semifissa'],['butt','Accostate','bordi diritti, senza battuta']].forEach(([id,name,note])=>{
-      grid.append(wizCard(name,note,meetingState().mode===id,meetingFigure(id,{seal:meetingState().seal}),()=>{meetingState().mode=id;update();renderWizard();setTimeout(()=>wizGo(1),180);}));
+      grid.append(wizCard(name,note,meetingState().mode===id,meetingFigure(id,{seal:meetingState().seal}),()=>{meetingState().mode=id;update();renderWizard();wizAuto();}));
     });return;
   }
   if(m.choice==='meetingSeal'){
-    surveyOptions(body,[{id:'yes',name:'Sì'},{id:'no',name:'No'}],meetingState().seal?'yes':'no',id=>{meetingState().seal=id==='yes';update();setTimeout(()=>wizGo(1),180);},
+    surveyOptions(body,[{id:'yes',name:'Sì'},{id:'no',name:'No'}],meetingState().seal?'yes':'no',id=>{meetingState().seal=id==='yes';update();wizAuto();},
       id=>meetingFigure(meetingState().mode,{seal:id==='yes'}));return;
   }
   if(m.choice==='frameSealIntent'){
     const base=m.base,selected=draft().frameSealWanted===false?'no':'yes';
-    surveyOptions(body,[{id:'yes',name:'Sì'},{id:'no',name:'No'}],selected,id=>{setFrameSealWanted(id==='yes');renderWizard();setTimeout(()=>wizGo(1),180);},
+    surveyOptions(body,[{id:'yes',name:'Sì'},{id:'no',name:'No'}],selected,id=>{setFrameSealWanted(id==='yes');renderWizard();wizAuto();},
       base?id=>gasketMeasureFigure(base,null,id==='yes'?'full':'none',true):null);return;
   }
   if(m.choice==='gasketPresence'||m.choice==='gasketExtent'){
@@ -6138,7 +6211,7 @@ function renderMeasure(m, last) {
     JOINTS.forEach(j=>{
       const svg=el('svg',{viewBox:'0 0 100 80','aria-hidden':'true'});
       Object.values(framePolys(j.id,30,22,40,76,12)).forEach(pts=>svg.append(el('polygon',{points:pts.map(q=>q.join(',')).join(' '),fill:'var(--mt-wood)',stroke:'currentColor','stroke-width':1.2})));
-      grid.append(wizCard(j.name,j.note,state.joint===j.id,svg,()=>{if(state.joint!==j.id)draft().joints={};state.joint=j.id;wiz.joint=j.id;update();renderWizard();setTimeout(()=>wizGo(1),180);}));
+      grid.append(wizCard(j.name,j.note,state.joint===j.id,svg,()=>{if(state.joint!==j.id)draft().joints={};state.joint=j.id;wiz.joint=j.id;update();renderWizard();wizAuto();}));
     });return;
   }
   if(m.choice==='colorSides'){
@@ -6146,21 +6219,21 @@ function renderMeasure(m, last) {
     const now=state.colorSides?'sides':state.colorLeaf?'leaf':'same';
     // la scelta predefinita (tutto uguale) sta sotto, al centro
     [['leaf','Anta diversa','La maestà di un colore, l’anta di un altro'],['sides','Esterno e interno','Ogni lato il suo colore: lo stipite si divide'],['same','Tutto uguale','Un colore per maestà e anta']].forEach(([value,name,note])=>
-      grid.append(wizCard(name,note,now===value,colorSidesFigure(value),()=>{state.colorSides=value==='sides';state.colorLeaf=value==='leaf';sync();drawDoor();updateBadge();renderWizard();setTimeout(()=>wizGo(1),180);})));
+      grid.append(wizCard(name,note,now===value,colorSidesFigure(value),()=>{state.colorSides=value==='sides';state.colorLeaf=value==='leaf';sync();drawDoor();updateBadge();renderWizard();wizAuto();})));
     return;
   }
   if(m.choice==='lapTop'){
     const grid=choiceGrid(body,2);
     [['front','Esterno sopra','Sul bordo si vede il colore esterno'],['back','Interno sopra','Sul bordo si vede il colore interno']].forEach(([value,name,note])=>{
       const saved=door.lapTop;door.lapTop=value;const figure=doorEdgeFigure(false);door.lapTop=saved;
-      grid.append(wizCard(name,note,doorLapTop()===value,figure,()=>{door.lapTop=value;drawDoor();updateBadge();renderWizard();setTimeout(()=>wizGo(1),180);}));});
+      grid.append(wizCard(name,note,doorLapTop()===value,figure,()=>{door.lapTop=value;drawDoor();updateBadge();renderWizard();wizAuto();}));});
     return;
   }
   if(m.choice==='doorBottom'){
     const grid=choiceGrid(body,3);
     ['bare','butt','overlap'].map(id=>doorBottomOptions().find(option=>option.id===id)).forEach(option=>{
       const saved=door.bottom;door.bottom=option.id;const figure=doorEdgeFigure(true);door.bottom=saved;
-      const card=wizCard(option.name,option.note,doorBottomMode()===option.id,figure,()=>{door.bottom=option.id;drawDoor();updateBadge();renderWizard();setTimeout(()=>wizGo(1),180);});
+      const card=wizCard(option.name,option.note,doorBottomMode()===option.id,figure,()=>{door.bottom=option.id;drawDoor();updateBadge();renderWizard();wizAuto();});
       grid.append(card);
     });return;
   }
@@ -6200,7 +6273,7 @@ function renderMeasure(m, last) {
         [[true, 'Tutta la battuta', 'Si adatta alla larghezza della battuta', 'full'], [false, 'Misure precise', 'Inserisci larghezza e posizione', 'partial']];
       choices.forEach(([selected, title, note, mode]) => g.append(wizCard(title, note,
         (presence ? m.present() : m.full()) === selected, gasketMeasureFigure(m, null, mode), () => {
-          m.choose(selected); renderWizard(); setTimeout(() => wizGo(1), 180);
+          m.choose(selected); renderWizard(); wizAuto();
         })));
       return;
     }
@@ -6208,7 +6281,7 @@ function renderMeasure(m, last) {
       svg.append(el('path', {d, fill: 'var(--mt-wood)', stroke: 'currentColor', 'stroke-width': 1.5})); return svg; };
     if (m.choice === 'door') { g.className = 'mt-wiz-grid mt-wiz-previews'; }
     if (m.choice === 'door') ['square','round','lip','double'].map(id => DOOR_PROFILES.find(profile => profile.id === id)).forEach(profile => g.append(wizCard(profile.name, profile.note, door.type === profile.id, doorProfileThumb(profile.id, true), () => {
-      setDoorType(profile.id); renderWizard(); setTimeout(() => wizGo(1), 180);
+      setDoorType(profile.id); renderWizard(); wizAuto();
     })));
     if (m.choice === 'faces') g.className = 'mt-wiz-grid mt-wiz-tri';
     const faceChoices = [
@@ -6228,7 +6301,7 @@ function renderMeasure(m, last) {
       g.append(wizCard(name, note, on, svg, () => {
         door.covered.front = fr; door.covered.back = bk;
         $$('[data-door-face]').forEach(i => { i.checked = door.covered[i.dataset.doorFace]; });
-        drawDoor(); updateBadge(); renderWizard(); setTimeout(() => wizGo(1), 180);
+        drawDoor(); updateBadge(); renderWizard(); wizAuto();
       }));
     });
     return;
@@ -6238,6 +6311,8 @@ function renderMeasure(m, last) {
     wiz.buf = measureInput(v);
     wiz.fresh = true;
     wiz.bufFor = m.id;
+    wiz.late = null;
+    typedStart();
   }
   const shown = (wiz.buf === '' ? '—' : wiz.buf) + ' mm';
   body.append(m.leafKey?leafSurveyFigure(m.leafFig||'leafSealWidth',shown,m.leafKey):m.gasketRef ? gasketMeasureFigure(m, shown) : /^sorm/.test(m.fig||'') ? roundedMeasureFigure(m.overlapRef,shown) : measureFig(m.fig, shown,m));
@@ -6247,18 +6322,25 @@ function renderMeasure(m, last) {
   val.textContent = shown;
   body.append(val);
   const num = Number(wiz.buf.replace(',', '.'));
-  const bad = wiz.buf === '' || !Number.isFinite(num) || num < m.min || (m.max !== undefined && num > m.max + 1e-6) || (m.validate&&!m.validate()) || (last&&!currentRows());
+  const outside = wiz.buf === '' || !Number.isFinite(num) || num < m.min || (m.max !== undefined && num > m.max + 1e-6);
+  const wrong = !!m.validate && !m.validate();
+  // All'ultimo passo «Avanti» chiude la guida: se qualcosa ferma i tagli si dice
+  // che cosa, perché la misura sbagliata di solito è in un passo precedente.
+  const missing = last && !outside && !wrong ? rowsError() : '';
+  const bad = outside || wrong || !!missing;
   next.disabled = bad;
   // Spazio riservato al messaggio: il tastierino non si sposta mentre si scrive.
   // Un numero ancora in scrittura (5 per arrivare a 50) mostra solo l'intervallo.
-  if (m.max !== undefined) {
-    const hint = document.createElement('p');
-    hint.className = 'mt-wiz-hint';
-    const typing = wiz.buf === '' || Number.isFinite(num) && num < m.min && !(m.validate&&!m.validate());
-    if (bad && !typing) { hint.classList.add('mt-error'); hint.setAttribute('role', 'alert'); hint.textContent = m.error?.() || `Inserisci un valore tra ${fmt(m.min)} e ${fmt(m.max)} mm.`; }
-    else if (bad) hint.textContent = `Valore tra ${fmt(m.min)} e ${fmt(m.max)} mm`;
-    body.append(hint);
+  const hint = document.createElement('p');
+  hint.className = 'mt-wiz-hint';
+  const range = m.max !== undefined ? `tra ${fmt(m.min)} e ${fmt(m.max)} mm` : `di almeno ${fmt(m.min)} mm`;
+  const typing = wiz.buf === '' || Number.isFinite(num) && num < m.min && !wrong;
+  if (bad && !typing) {
+    hint.classList.add('mt-error'); hint.setAttribute('role', 'alert');
+    hint.textContent = missing ? missing + ' Torna indietro e correggi la misura.' : (outside && m.validate ? '' : m.error?.()) || `Inserisci un valore ${range}.`;
   }
+  else if (bad) hint.textContent = `Valore ${range}`;
+  body.append(hint);
   const keys = document.createElement('div');
   keys.className = 'mt-wiz-keys';
   ['7', '8', '9', '4', '5', '6', '1', '2', '3', ',', '0', 'back'].forEach(k => {
@@ -6279,8 +6361,16 @@ function renderMeasure(m, last) {
       wiz.buf = s2;
       wiz.fresh = false;
       const n = Number(s2.replace(',', '.'));
-      if (s2 !== '' && Number.isFinite(n) && n >= m.min && (m.max===undefined||n<=m.max+1e-6)) m.set(n);
+      typedRewind();
+      wiz.late = null;
+      if (s2 !== '' && Number.isFinite(n) && n >= m.min && (m.max===undefined||n<=m.max+1e-6)) {
+        m.set(n);
+        // Con questo numero il passo non serve più: può essere solo la prima
+        // cifra. Si resta qui e si applica con «Avanti».
+        if (!wizSteps().includes(wiz.stepId)) { typedDone(); typedRewind(); wiz.late = n; sync(); }
+      } else sync();
       renderWizard();
+      typedDone();
     };
     keys.append(b);
   });
@@ -6514,8 +6604,37 @@ function loadConfig(c){
   setActiveLeaf(0,false);
   sync();drawDoor();updateBadge();
 }
+// MISURE SCRITTE UNA CIFRA ALLA VOLTA. Per scrivere 16 si passa da 1, e il
+// disegno segue ogni cifra. Una battuta di 1 mm però non tocca più l'anta: la
+// guarnizione già dichiarata spariva, e con lei il suo stacco nei tagli. Così a
+// ogni tasto si riparte dalla porta com'era prima di cominciare a scrivere:
+// conta solo il numero intero, non la strada per arrivarci.
+const typed={before:null,copy:null,after:null};
+function typedKey(){return JSON.stringify([snapshotConfig(),leafRecords,state.activeLeaf]);}
+function typedStart(){
+  typed.copy=copyLeaf({config:snapshotConfig(),records:leafRecords,leaf:state.activeLeaf});
+  typed.before=typed.after=typedKey();
+}
+function typedDone(){typed.after=typedKey();}
+function typedRewind(){
+  const now=typedKey();
+  // Cambiata da un altro comando (trascinamento, scelta): si riparte da qui.
+  if(!typed.copy||now!==typed.after){typedStart();return;}
+  if(now===typed.before)return;
+  const {config,records,leaf}=copyLeaf(typed.copy),draftNow=state.draft;
+  // Stesso oggetto: lo tengono anche i passi della guida e le altre forme già viste.
+  Object.keys(draftNow).forEach(key=>delete draftNow[key]);Object.assign(draftNow,config.draft);
+  state.asym=config.asym;state.fit=config.fit;state.meeting=config.meeting;
+  leafRecords[0]=records[0];leafRecords[1]=records[1];
+  state.activeLeaf=leaf;replaceDoor(config.leaves[leaf]||config.leaves[0]);
+  luce.W=config.luce.W;luce.H=config.luce.H;
+  $$('[data-luce]').forEach(input=>{input.value=String(luce[input.dataset.luce]);});
+  setActiveLeaf(leaf,false);
+}
 function editingType(){return state.editingType?job.types.find(t=>t.id===state.editingType)||null:null;}
 function duplicateDoor(){
+  // dentro l'app la porta aperta la tiene l'app: deve sapere che da qui è un'altra
+  if(HOST){if(state.editingType)hostPost({tipo:'copia',da:state.editingType});host.saved=null;}
   state.editingType=null;state.quick=null;
   reviewMessage='Copia creata: è una porta nuova, non ancora '+(HOST?'nel progetto':'nel lavoro')+'. Cambia le misure e salvala.';
   openQuickEdit();
@@ -6624,7 +6743,7 @@ const JSPDF_URL='https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.mi
 // ha un «lavoro» suo: le porte sono quelle del progetto, che l'app manda a
 // ogni apertura, e «Salva porta» la consegna all'app che la tiene nel progetto.
 const HOST=new URLSearchParams(location.search).has('ospite')&&window.parent!==window;
-const host={saved:null,lavoro:false,timer:0};
+const host={saved:null,sent:null,lavoro:false,timer:0};
 function hostPost(msg){window.parent.postMessage({sorgente:'rilievo-porta',...msg},location.origin);}
 function hostDesc(){return sideWords(`${model().name} · ${doorClosureName()} · luce ${fmt(luce.W)} × ${fmt(luce.H)} · `+eachLeaf(i=>leafName(i).toLocaleLowerCase('it-IT')+' '+fmt(door.width)+' × '+fmt(door.height)).join(' / ')+(state.hasHead===false?' · senza traverso':'')+(state.colorSides?' · colori diversi fra i lati':state.colorLeaf?' · anta di un altro colore':'')+(state.sidesSwapped?' · interno ed esterno invertiti':''));}
 // Due porte con la stessa firma si montano allo stesso modo: la firma è la
@@ -6658,7 +6777,7 @@ function rowSiglas(rows){
 function hostSave(){
   const rows=currentRows();
   if(!rows){reviewMessage='Ci sono misure da sistemare: la porta non è stata salvata.';renderReview();return;}
-  const config=snapshotConfig();
+  const config=snapshotConfig();host.sent=JSON.stringify(config);
   hostPost({tipo:'salva',id:state.editingType||null,config,firma:hostSignature(config),descrizione:hostDesc(),latiDiversi:!!state.colorSides,coloriAnta:!state.colorSides&&!!state.colorLeaf,
     righe:(()=>{const sig=rowSiglas(rows);return rows.map((r,i)=>({nome:sideWords(r.name),sigla:sig[i],larghezza:roundCut(r.width),lunghezza:roundCut(r.height),anta:!!r.door}));})()});
 }
@@ -6685,17 +6804,16 @@ function hostPlanSummary(){
       return{larghezza:w,da:g.min,metri:Math.round(g.m*100)/100,rotoli:g.rolls.length,scorta,pezzi:g.items.map(d=>({larghezza:d.w,lunghezza:d.l,quantita:d.qty,nomi:[...d.labels]})),dettaglio:[...det.values()]};}),
     tagli:patterns.map(p=>({bobine:p.n,strisce:p.cuts.map(c=>({larghezza:c.w+c.add,scorta:!!c.spare,intero:!!c.whole})),daDecidere:!!p.pending}))};
 }
-function hostSchedulePlan(){
-  clearTimeout(host.timer);
-  host.timer=setTimeout(()=>{
-    // un riepilogo per materiale (uno solo senza colori diversi)
-    let riepilogo=null;
-    try{riepilogo=multiMat()?jobMats().map(m=>withMat(m,hostPlanSummary)).filter(Boolean):hostPlanSummary();}catch(e){}
-    planStore[job.mat||'']=planSnapshot();
-    const perMateriale=JSON.parse(JSON.stringify(planStore));
-    hostPost({tipo:'piano',piano:{...planSnapshot(),perMateriale},riepilogo});
-  },250);
+function hostSendPlan(){
+  clearTimeout(host.timer);host.timer=0;
+  // un riepilogo per materiale (uno solo senza colori diversi)
+  let riepilogo=null;
+  try{riepilogo=multiMat()?jobMats().map(m=>withMat(m,hostPlanSummary)).filter(Boolean):hostPlanSummary();}catch(e){}
+  planStore[job.mat||'']=planSnapshot();
+  const perMateriale=JSON.parse(JSON.stringify(planStore));
+  hostPost({tipo:'piano',piano:{...planSnapshot(),perMateriale},riepilogo});
 }
+function hostSchedulePlan(){clearTimeout(host.timer);host.timer=setTimeout(hostSendPlan,250);}
 function hostTypes(list){
   job.types=(list||[]).map(p=>({id:p.id,name:p.nome,qty:Math.max(1,p.qty||1),config:p.config,desc:p.descrizione||'',mode:p.modo==='kit'?'kit':'strisce',photo:p.foto instanceof Blob?p.foto:null,
     rows:(p.righe||[]).map(r=>({label:r.nome,sigla:r.sigla||'',width:r.larghezza,length:r.lunghezza,mat:r.materiale||''}))}));
@@ -6723,10 +6841,15 @@ function hostMessage(ev){
     else{state.editingType=t.id;host.saved=JSON.stringify(snapshotConfig());reviewMessage='';}
     setTab('frame');
   }else if(m.tipo==='salvata'){
-    state.editingType=m.id;host.saved=JSON.stringify(snapshotConfig());state.quick=null;
+    // salvata è la porta consegnata: quello che è cambiato intanto è da salvare
+    state.editingType=m.id;host.saved=host.sent??JSON.stringify(snapshotConfig());state.quick=null;
     reviewMessage=m.nome+' salvata nel progetto.';vibrate();renderReview();
+  }else if(m.tipo==='non-salvata'){
+    reviewMessage='La porta NON è stata salvata: riprova.';renderReview();
   }else if(m.tipo==='stato'){
-    hostPost({tipo:'stato',modificata:hostDirty()});
+    // si esce: l'ultima modifica del piano, se aspetta ancora, parte adesso
+    if(host.timer)hostSendPlan();
+    hostPost({tipo:'stato',modificata:!host.lavoro&&hostDirty()});
   }else if(m.tipo==='pdf'&&t){
     // il PDF chiesto dall'app (il report) ha già la foto del rilievo: qui no
     buildInstructions(m.gruppo?{...t,name:m.gruppo.nome,qty:m.gruppo.qty,group:true,lists:false,photo:null}:{...t,photo:null}).then(blob=>hostPost({tipo:'file',blob,nome:'Istruzioni montaggio '+t.name+'.pdf'}))
@@ -6876,6 +6999,9 @@ function pieceRollWidth(width,groups,masters){
 async function buildInstructions(type){
   const jsPDF=await loadJsPdf();
   const saved=snapshotConfig(),savedEditing=state.editingType,savedActive=state.activeLeaf;
+  // i disegni si fanno con la porta caricata qui dentro, e alla fine torna quella
+  // di prima: una misura cambiata nel frattempo sparirebbe, quindi si aspetta
+  root.inert=true;
   try{
     loadConfig(type.config);
     const rows=currentRows()||[],frame=rows.filter(r=>!r.door),leaf=rows.filter(r=>r.door);
@@ -6944,7 +7070,7 @@ async function buildInstructions(type){
       }catch(e){}
     }
     return doc.output('blob');
-  }finally{loadConfig(saved);state.editingType=savedEditing;if(savedActive)setActiveLeaf(savedActive,false);}
+  }finally{root.inert=false;loadConfig(saved);state.editingType=savedEditing;if(savedActive)setActiveLeaf(savedActive,false);}
 }
 async function offerFile(blob,filename){
   if(HOST){hostPost({tipo:'file',blob,nome:filename});return 'saved';}
@@ -7004,12 +7130,24 @@ function renderJobMats(){
   mats.forEach(m=>{const b=document.createElement('button');b.type='button';b.className='mt-chip cursor-interaction';b.textContent=matName(m);
     b.setAttribute('aria-pressed',String(m===job.mat));b.onclick=()=>{selectJobMat(m);vibrate();renderJob();};box.append(b);});
 }
+// Che cosa impedisce di calcolare i tagli ('' se si possono calcolare).
+function rowsError() {
+  const quote = frameQuoteError();
+  if (quote) return quote;
+  for (const part of geometry().parts) {
+    const gasket = gasketError(part);
+    if (gasket) return part.name + ': ' + gasket;
+    if (!groups(part).length) continue;
+    if (!validFrameCut(partCut(part))) return part.name + ': i tagli non possono superare 10 metri, l’abbondanza 200 mm. Controlla la luce minima.';
+    if (!validOver(part)) return overError(part);
+  }
+  const leaf = invalidLeaf();
+  return leaf ? leaf.name + ': ' + leaf.error : '';
+}
 // Tagli della porta attuale (null se ci sono misure da sistemare).
 function currentRows() {
-  if (!valid()) return null;
+  if (rowsError()) return null;
   const parts = geometry().parts;
-  if (parts.some(part => gasketError(part) || groups(part).length && (!validFrameCut(partCut(part)) || !validOver(part)))) return null;
-  if (invalidLeaf()) return null;
   const frame = parts.flatMap((part, i) => frameRows(part).map(r => ({...r, partIndex: i})));
   return posaOrder([...frame, ...allDoorRows()]);
 }
@@ -7517,7 +7655,12 @@ function bindApp() {
   $('[data-wiz=close]').addEventListener('click', closeWizard);
   $('[data-wiz=next]').addEventListener('click', () => {
     const steps = wizSteps(), step = steps[wiz.step];
-    if(step.startsWith('m:'))measureSteps().find(m=>m.id===step.slice(2))?.confirm?.();
+    if(step.startsWith('m:')){
+      const m=measureSteps().find(m=>m.id===step.slice(2));
+      if(wiz.late!=null){m?.set(wiz.late);wiz.late=null;}
+      m?.confirm?.();
+      if(!wizSteps().includes(step)){wizGo(0);return;}
+    }
     if (wiz.step === steps.length - 1) finishWizard();
     else wizGo(1);
   });

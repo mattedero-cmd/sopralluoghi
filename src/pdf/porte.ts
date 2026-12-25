@@ -12,7 +12,7 @@ import type { Content, TableCell } from 'pdfmake/interfaces';
 import { formattaNumero } from '../utils/format';
 import type { RiepilogoStrisce } from '../utils/portePiano';
 import type { MontaggioPorta, PorteDelReport } from '../utils/porteDocumento';
-import { LEGENDA_SIGLE, siglaPezzo } from '../utils/sigle';
+import { LEGENDA_SIGLE, siglaDaNome, siglaPezzo } from '../utils/sigle';
 
 /** Legenda delle sigle da scrivere sui pezzi (PA-E-MDX-CF). */
 export function legendaSigle(): Content {
@@ -276,15 +276,23 @@ export function contenutoBobinePorte(r: RiepilogoStrisce): Content[] {
   return out;
 }
 
+/** Con due ante, di quale anta è il pezzo: la sinistra o la destra. */
+const antaDi = (r: MontaggioPorta['porta']['righe'][number]): 'ASX' | 'ADX' =>
+  /(^|-)ADX\d*$/.test(r.sigla || siglaDaNome(r.nome)) ? 'ADX' : 'ASX';
+
 /** Elenco dei pezzi di UNA porta: sigla, maestà e anta, quantità e misure. */
-function distintaPorta(m: MontaggioPorta, rotolo: (larghezza: number, materiale: string) => number | null): Content[] {
+export function distintaPorta(m: MontaggioPorta, rotolo: (larghezza: number, materiale: string) => number | null): Content[] {
   const taglio = (r0: MontaggioPorta['porta']['righe'][number]) => {
     if (m.modo === 'kit') return 'Kit';
     const r = rotolo(r0.larghezza, m.materiali?.[m.porta.righe.indexOf(r0)] ?? '');
     return r ? `Rotolo ${mm(r)}` : '—';
   };
-  const numerate = (anta: boolean) =>
-    m.porta.righe.filter((r) => r.anta === anta).map((r, i) => ({ r, n: i + 1 }));
+  // nei disegni ogni anta ricomincia da 1: con due ante la distinta fa uguale
+  const doppia = m.porta.righe.some((r) => r.anta && antaDi(r) === 'ADX');
+  const numerate = (parte: 'maestà' | 'A' | 'ASX' | 'ADX') =>
+    m.porta.righe
+      .filter((r) => (r.anta ? (doppia ? antaDi(r) : 'A') : 'maestà') === parte)
+      .map((r, i) => ({ r, n: i + 1 }));
   // con i colori diversi sotto il nome del pezzo va il suo materiale
   const diversi = new Set((m.materiali ?? []).filter(Boolean)).size > 1;
   const materiale = (r: (typeof m.porta.righe)[number]) =>
@@ -333,7 +341,12 @@ function distintaPorta(m: MontaggioPorta, rotolo: (larghezza: number, materiale:
         th('Q.tà', 'center'),
         th('Taglio')
       ],
-      [...sezione('Maestà', numerate(false)), ...sezione('Anta', numerate(true))],
+      [
+        ...sezione('Maestà', numerate('maestà')),
+        ...(doppia
+          ? [...sezione('Anta sinistra', numerate('ASX')), ...sezione('Anta destra', numerate('ADX'))]
+          : sezione('Anta', numerate('A')))
+      ],
       [24, 82, '*', 50, 52, 30, 56]
     ),
     {

@@ -40,7 +40,8 @@ export function FotoPorta({
   testoAvanti = 'Avanti: il rilievo'
 }: {
   scatti: ScattiPorta;
-  onCambia: (s: ScattiPorta) => void;
+  /** riceve come cambia il foglio: una foto che ci mette ad aprirsi si aggiunge a quello di adesso */
+  onCambia: (cambia: (s: ScattiPorta) => ScattiPorta) => void;
   onAvanti: () => void;
   testoAvanti?: string;
 }) {
@@ -74,13 +75,12 @@ export function FotoPorta({
     setOccupato(true);
     try {
       const img = await apriScatto(file);
-      if (b.ruolo === 'dettaglio') {
-        const dettagli = [...scatti.dettagli];
+      onCambia((s) => {
+        if (b.ruolo !== 'dettaglio') return { ...s, [b.ruolo]: img };
+        const dettagli = [...s.dettagli];
         dettagli[Math.min(b.indice, dettagli.length)] = img;
-        onCambia({ ...scatti, dettagli: dettagli.slice(0, MAX_DETTAGLI) });
-      } else {
-        onCambia({ ...scatti, [b.ruolo]: img });
-      }
+        return { ...s, dettagli: dettagli.slice(0, MAX_DETTAGLI) };
+      });
     } catch (e) {
       mostraToast('errore', e instanceof Error ? e.message : 'Foto non leggibile.');
     } finally {
@@ -89,8 +89,11 @@ export function FotoPorta({
   };
 
   const togli = (b: Bersaglio) => {
-    if (b.ruolo === 'dettaglio') onCambia({ ...scatti, dettagli: scatti.dettagli.filter((_, i) => i !== b.indice) });
-    else onCambia({ ...scatti, [b.ruolo]: null });
+    onCambia((s) =>
+      b.ruolo === 'dettaglio'
+        ? { ...s, dettagli: s.dettagli.filter((_, i) => i !== b.indice) }
+        : { ...s, [b.ruolo]: null }
+    );
   };
 
   const titoloDi = (b: Bersaglio) => {

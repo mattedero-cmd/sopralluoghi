@@ -56,8 +56,9 @@ export default function AnteprimaPdf({ blob, generando }: { blob: Blob | null; g
     if (!doc) return;
     let vivo = true;
     (async () => {
-      const page = await doc.getPage(pagina + 1);
-      if (!vivo) return;
+      // il documento può chiudersi intanto (ne arriva uno più nuovo): niente pagina
+      const page = await doc.getPage(pagina + 1).catch(() => null);
+      if (!vivo || !page) return;
       const base = page.getViewport({ scale: 1 });
       const W = (wrapRef.current?.clientWidth ?? 320) - 2;
       let w = W;
