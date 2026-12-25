@@ -85,6 +85,7 @@ import { db } from '../db/db';
 import { mostraToast } from '../state/toast';
 import { ModaleAnteprimaPdf } from '../components/ModaleAnteprimaPdf';
 import { condividiOScarica, nomeFileSicuro } from '../utils/share';
+import { unaVolta } from '../utils/unaVolta';
 import type { OpzioniSvgTaglio } from '../utils/esportaTaglio';
 import { SCALE_TAGLIO, scalaScritta } from '../geometry/svgTaglio';
 import { OPZIONI_PDF_PREDEFINITE, type OpzioniPdfNesting } from '../pdf/opzioni';
@@ -1125,7 +1126,7 @@ export function NestingPage({
           className="btn icona"
           aria-label={idArchivio ? 'Salva ora' : 'Salva il lavoro in archivio'}
           title={idArchivio ? 'Salva ora' : 'Salva il lavoro in archivio'}
-          onClick={() => (idArchivio ? void salva() : setChiediNome(true))}
+          onClick={() => (idArchivio ? void unaVolta('salva-piano', () => salva()) : setChiediNome(true))}
         >
           <Icona nome="check" />
         </button>
@@ -1988,7 +1989,7 @@ export function NestingPage({
           onChiudi={() => setChiediNome(false)}
           onConferma={(nome) => {
             setChiediNome(false);
-            void salva(nome);
+            void unaVolta('salva-piano', () => salva(nome));
           }}
         />
       )}

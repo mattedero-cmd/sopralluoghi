@@ -5,7 +5,15 @@ import type { Annotazione, Foto, Preventivo, StatoPreventivo, VocePreventivo } f
 import { segmentiPoligono, segmentoELato } from '../db/types';
 import { areaReale, perimetroReale } from '../geometry/calibrazione';
 import { nomeFormaPoligono } from '../geometry/primitive';
-import { codiceBase, famigliaDi, numeriProgetto } from '../geometry/nomenclatura';
+import {
+  codiceBase,
+  codiceCompletoForma,
+  codiceLocaleForma,
+  famigliaDi,
+  numeriDelProgetto,
+  percorsoDellaFoto,
+  type NumeroForma
+} from '../geometry/nomenclatura';
 import { aggiornaPreventivo, eliminaPreventivo } from '../db/repository';
 import { calcolaTotali, nomeRegime } from '../fiscale/calcolo';
 import type { RegimeFiscale } from '../db/types';
@@ -146,12 +154,11 @@ export function PreventivoPage({ id }: { id: string }) {
     }
 
     // numerazione del progetto: per dare a ogni voce il codice della misura (A1…)
-    const annPerFoto = new Map<string, Annotazione[]>();
-    for (const { a, foto } of voci) {
-      if (!annPerFoto.has(foto.id)) annPerFoto.set(foto.id, []);
-      annPerFoto.get(foto.id)!.push(a);
-    }
-    const numeri = numeriProgetto(fotoList, (id) => annPerFoto.get(id) ?? []);
+    const lavoro = await db.progetti.get(preventivo.progettoId);
+    const cartelle = await db.cartelle.toArray();
+    const numeri = lavoro
+      ? numeriDelProgetto(lavoro, cartelle, fotoList, voci.map(({ a }) => a))
+      : new Map<string, NumeroForma>();
 
     const nuove: VocePreventivo[] = [];
     const arr2 = (x: number) => Math.round(x * 100) / 100;
@@ -179,8 +186,13 @@ export function PreventivoPage({ id }: { id: string }) {
         // descrizione la dimensione e la superficie del SINGOLO elemento.
         if (a.soloEtichetta) continue;
         const n = contaFamiglia.get(famigliaDi(a)) ?? 1;
+        // lo stesso codice della distinta: più pezzi uguali hanno un nome solo
+        // (A1), e la sezione davanti distingue l'A1 del primo piano dagli altri
         const info = numeri.get(a.id);
-        const codice = info ? ` ${codiceBase(info.etichettaFoto, info.numero)}` : '';
+        const locale = n > 1 && info ? codiceBase(info.etichettaFoto, info.numero) : codiceLocaleForma(a, numeri);
+        const codice = locale
+          ? ` ${codiceCompletoForma(lavoro ? percorsoDellaFoto(foto, lavoro, cartelle) : [], locale)}`
+          : '';
         const nVert = a.punti.length;
         const dim = segmentiPoligono(a)
           .filter((s) => segmentoELato(s, nVert))

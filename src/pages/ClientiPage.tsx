@@ -14,6 +14,7 @@ import { EtichettaStato } from './Archivio';
 import { EtichettaStatoPreventivo } from './PreventivoPage';
 import { Icona } from '../components/Icona';
 import { formattaData } from '../utils/format';
+import { unaVolta } from '../utils/unaVolta';
 
 // ---------------------------------------------------------------------------
 // Elenco clienti
@@ -316,20 +317,22 @@ export function FormCliente({
         <button
           className="btn primario"
           disabled={!nome.trim()}
-          onClick={async () => {
-            await onSalva({
-              nome: nome.trim(),
-              telefono,
-              email,
-              indirizzo,
-              partitaIva: partitaIva.trim(),
-              codiceFiscale: codiceFiscale.trim(),
-              pec: pec.trim(),
-              sdi: sdi.trim(),
-              note
-            });
-            onChiudi();
-          }}
+          onClick={() =>
+            void unaVolta('salva-cliente', async () => {
+              await onSalva({
+                nome: nome.trim(),
+                telefono,
+                email,
+                indirizzo,
+                partitaIva: partitaIva.trim(),
+                codiceFiscale: codiceFiscale.trim(),
+                pec: pec.trim(),
+                sdi: sdi.trim(),
+                note
+              });
+              onChiudi();
+            })
+          }
         >
           Salva
         </button>

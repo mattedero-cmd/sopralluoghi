@@ -26,6 +26,7 @@ import {
 } from '../db/repository';
 import { naviga } from '../router';
 import { condividiOScarica, nomeFileSicuro } from '../utils/share';
+import { unaVolta } from '../utils/unaVolta';
 import { nuovoId } from '../utils/id';
 import { eSvg, misureSvg, nomeDaFile } from '../utils/svgDisegno';
 import type { OpzioniReport } from '../pdf/report';
@@ -347,10 +348,11 @@ export function Archivio({ cartellaId }: { cartellaId: string | null }) {
         {
           testo: 'Duplica come modello',
           icona: 'duplica',
-          onClick: async () => {
-            await duplicaProgetto(p.id);
-            mostraToast('successo', 'Progetto duplicato.');
-          }
+          onClick: () =>
+            void unaVolta('duplica-progetto', async () => {
+              await duplicaProgetto(p.id);
+              mostraToast('successo', 'Progetto duplicato.');
+            })
         },
         {
           testo: 'Elimina…',
@@ -852,10 +854,12 @@ function FormCartella({
         <button
           className="btn primario"
           disabled={!nome.trim()}
-          onClick={async () => {
-            await onSalva(nome, etichetta, note);
-            onChiudi();
-          }}
+          onClick={() =>
+            void unaVolta('salva-cartella', async () => {
+              await onSalva(nome, etichetta, note);
+              onChiudi();
+            })
+          }
         >
           Salva
         </button>
@@ -880,14 +884,15 @@ function FormProgetto({ cartellaId, onChiudi }: { cartellaId: string | null; onC
   const [cliente, setCliente] = useState('');
   const [luogo, setLuogo] = useState('');
   const [preset, setPreset] = useState<PresetProgetto | undefined>(undefined);
-  const crea = async (p?: PresetProgetto) => {
-    const nuovo = await creaProgetto(
-      { nome, cliente, luogo, tipo, ...(p ? { preset: p } : {}) },
-      cartellaId
-    );
-    onChiudi();
-    naviga({ nome: 'progetto', id: nuovo.id });
-  };
+  const crea = (p?: PresetProgetto) =>
+    unaVolta('crea-progetto', async () => {
+      const nuovo = await creaProgetto(
+        { nome, cliente, luogo, tipo, ...(p ? { preset: p } : {}) },
+        cartellaId
+      );
+      onChiudi();
+      naviga({ nome: 'progetto', id: nuovo.id });
+    });
 
   if (passo === 'tipo') {
     return (

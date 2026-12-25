@@ -513,6 +513,38 @@ export function percorsoDellaFoto(
   return e ? [...base, e] : base;
 }
 
+/**
+ * I NUMERI DI TUTTO UN PROGETTO, gli stessi che si leggono nell'editor.
+ *
+ * Le lettere delle foto e i sotto-numeri delle copie ripartono in ogni sezione
+ * con l'etichetta: chi numera senza dire a quale sezione appartiene ogni foto
+ * ottiene altri codici. È successo alla foto condivisa e al preventivo, che
+ * chiamavano B1 la finestra che l'editor e il PDF chiamano A1.
+ */
+export function numeriDelProgetto(
+  progetto: Pick<Progetto, 'cartellaId' | 'etichetta' | 'sezioni'>,
+  cartelle: Cartella[],
+  foto: Foto[],
+  annotazioni: Annotazione[]
+): Map<string, NumeroForma> {
+  const ordinate = [...foto].sort((a, b) => a.ordine - b.ordine);
+  const fotoDi = new Map(ordinate.map((f) => [f.id, f]));
+  const diFoto = new Map<string, Annotazione[]>();
+  for (const a of annotazioni) {
+    const lista = diFoto.get(a.fotoId);
+    if (lista) lista.push(a);
+    else diFoto.set(a.fotoId, [a]);
+  }
+  return numeriProgetto(
+    ordinate,
+    (id) => diFoto.get(id) ?? [],
+    (id) => {
+      const f = fotoDi.get(id);
+      return f ? percorsoDellaFoto(f, progetto, cartelle) : [];
+    }
+  );
+}
+
 /** Codice COMPLETO (per il PDF): percorso cartelle + codice locale della forma */
 export function codiceCompletoForma(percorso: string[], codiceLocale: string): string {
   return percorso.length > 0 ? `${percorso.join('.')}.${codiceLocale}` : codiceLocale;

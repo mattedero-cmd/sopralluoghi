@@ -55,8 +55,9 @@ import {
 } from '../components/comuni';
 import { mostraToast } from '../state/toast';
 import { condividiOScarica, nomeFileSicuro } from '../utils/share';
+import { unaVolta } from '../utils/unaVolta';
 import { renderFotoAnnotata } from '../render/renderAnnotata';
-import { codiceLocaleForma, numeriProgetto } from '../geometry/nomenclatura';
+import { codiceLocaleForma, numeriDelProgetto } from '../geometry/nomenclatura';
 import { Icona } from '../components/Icona';
 import { BarraSelezione } from '../components/comuni';
 import { condividiSelezione, type Selezionato } from '../utils/condivisione';
@@ -496,8 +497,11 @@ export function ProgettoPage({ id }: { id: string }) {
                 .where('fotoId')
                 .anyOf(fotoProgetto.map((x) => x.id))
                 .toArray();
-              const numeri = numeriProgetto(fotoProgetto, (fid) =>
-                annProgetto.filter((a) => a.fotoId === fid)
+              const numeri = numeriDelProgetto(
+                progetto,
+                await db.cartelle.toArray(),
+                fotoProgetto,
+                annProgetto
               );
               const blob = await renderFotoAnnotata(
                 f,
@@ -1201,7 +1205,7 @@ export function ProgettoPage({ id }: { id: string }) {
             <Icona nome="condividi" dimensione={22} />
             <span>Esporta</span>
           </button>
-          <button className="btn" onClick={() => void creaPianoDiTaglio()}>
+          <button className="btn" onClick={() => void unaVolta('piano-di-taglio', creaPianoDiTaglio)}>
             <Icona nome="griglia" dimensione={22} />
             <span>Piano di taglio</span>
           </button>
@@ -1696,10 +1700,12 @@ function FormSezione({
         <button
           className="btn primario"
           disabled={!nome.trim()}
-          onClick={async () => {
-            await onSalva(nome, etichetta);
-            onChiudi();
-          }}
+          onClick={() =>
+            void unaVolta('salva-sezione', async () => {
+              await onSalva(nome, etichetta);
+              onChiudi();
+            })
+          }
         >
           Salva
         </button>
