@@ -113,6 +113,7 @@ import {
   applicaDistanza,
   applicaVincoliOggetti,
   centroOggetto,
+  angoliRettiDopo,
   eliminaLatoRichiudi,
   fondiCollineari,
   geomQuotaDistanza,
@@ -161,6 +162,7 @@ import {
   formattaNumero,
   inMillimetri
 } from '../utils/format';
+import { CampoNumero } from '../components/CampoNumero';
 import { InputMisura } from '../components/InputMisura';
 import { condividiOScarica, nomeFileSicuro } from '../utils/share';
 import { nuovoId } from '../utils/id';
@@ -1158,7 +1160,19 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
     programmaSalvataggio(lista);
     if (selezioneId && !lista.some((x) => x.id === selezioneId)) setSelezioneId(null);
   };
-  const undo = () => passo(passato.current, futuro.current);
+  /** punti già posati della forma che si sta disegnando (li tiene lo Stage) */
+  const [puntiInSospeso, setPuntiInSospeso] = useState(0);
+  const inPosaTecnica = STRUMENTI_POSA_TECNICA.has(strumento) && puntiTecnici.length > 0;
+  /**
+   * «ANNULLA» TOGLIE L'ULTIMA COSA FATTA. Con una forma a metà l'ultima cosa è
+   * il punto appena posato: andare nella storia cancellerebbe la finestra
+   * finita prima, lasciando lì il punto sbagliato.
+   */
+  const undo = () => {
+    if (puntiInSospeso > 0) window.dispatchEvent(new Event('editor:togli-punto'));
+    else if (inPosaTecnica) setPuntiTecnici((punti) => punti.slice(0, -1));
+    else passo(passato.current, futuro.current);
+  };
   const redo = () => passo(futuro.current, passato.current);
 
   /**
@@ -2052,6 +2066,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
                 punti: r.punti,
                 segmenti: r.segmenti,
                 origine: r.origine,
+                angoliRetti: angoliRettiDopo(poli.punti, r.punti, poli.angoliRetti),
                 vincoli: vt.validi,
                 lati: undefined,
                 offsetLati: undefined
@@ -2112,7 +2127,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
         mostraToast('errore', 'Impossibile misurare la distanza tra i due elementi.');
         return;
       }
-      nuovo.valore = arrotondaMisura(g.dPx / px);
+      nuovo.valore = arrotondaMisura(g.dPx / px, poli.unita);
       commit(
         annotazioni.map((a) =>
           a.id === poli.id
@@ -2407,7 +2422,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
       puntiNuovi,
       oggettiNuovi,
       px,
-      arrotondaMisura
+      (v) => arrotondaMisura(v, poli.unita)
     );
     commit(
       annotazioni.map((a) =>
@@ -3724,7 +3739,13 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
         return;
       }
       const vt = vincoliDopoTopologia(poli.vincoli);
-      scrivi({ punti: r.punti, segmenti: r.segmenti, origine: r.origine, vincoli: vt.validi });
+      scrivi({
+        punti: r.punti,
+        segmenti: r.segmenti,
+        origine: r.origine,
+        angoliRetti: angoliRettiDopo(poli.punti, r.punti, poli.angoliRetti),
+        vincoli: vt.validi
+      });
       mostraToast(
         'successo',
         `Uniti ${r.rimossi} vertici: lati allineati fusi.` +
@@ -3741,7 +3762,13 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
       // la topologia cambia: i vincoli sui LATI (riferiti a indici) decadono;
       // quelli tra soli oggetti restano validi
       const vt = vincoliDopoTopologia(poli.vincoli);
-      scrivi({ punti: r.punti, segmenti: r.segmenti, origine: r.origine, vincoli: vt.validi });
+      scrivi({
+        punti: r.punti,
+        segmenti: r.segmenti,
+        origine: r.origine,
+        angoliRetti: angoliRettiDopo(poli.punti, r.punti, poli.angoliRetti),
+        vincoli: vt.validi
+      });
       mostraToast(
         'successo',
         `Semplificata: rimossi ${r.rimossi} vertici superflui.` +
@@ -4012,7 +4039,12 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
           </span>
         )}
         <StatoApp />
-        <button className="btn icona" aria-label="Annulla" disabled={passato.current.length === 0} onClick={undo}>
+        <button
+          className="btn icona"
+          aria-label="Annulla"
+          disabled={passato.current.length === 0 && puntiInSospeso === 0 && !inPosaTecnica}
+          onClick={undo}
+        >
           <Icona nome="annulla" />
         </button>
         <button className="btn icona" aria-label="Ripristina" disabled={futuro.current.length === 0} onClick={redo}>
@@ -4042,19 +4074,23 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
             className={`btn icona${mostraGriglia ? ' attivo' : ''}`}
             aria-label="Griglia di verifica del piano"
             title="Griglia di verifica del piano"
-            onClick={() =>
-              setMostraGriglia((g) => {
-                // ACCENDERE LA GRIGLIA È ENTRARE NELL'AMBIENTE DEL PIANO: si
-                // prende in mano la prima parete, così i suoi comandi ci sono
-                // subito. Su un muro coperto di forme non ci sarebbe dove
-                // toccare per prenderla — il tocco prenderebbe la forma, ed è
-                // giusto che lo faccia. Con più pareti, toccandone un'altra si
-                // cambia; spegnendo la griglia si molla tutto.
-                setPianoAttivo(g ? null : 0);
-                setSchedaParete(false);
-                return !g;
-              })
-            }
+            onClick={() => {
+              // ACCENDERE LA GRIGLIA È ENTRARE NELL'AMBIENTE DEL PIANO: si
+              // prende in mano la prima parete, così i suoi comandi ci sono
+              // subito. Su un muro coperto di forme non ci sarebbe dove
+              // toccare per prenderla — il tocco prenderebbe la forma, ed è
+              // giusto che lo faccia. Con più pareti, toccandone un'altra si
+              // cambia; spegnendo la griglia si molla tutto.
+              setMostraGriglia(!mostraGriglia);
+              setPianoAttivo(mostraGriglia ? null : 0);
+              setSchedaParete(false);
+              // la forma appena disegnata è ancora in mano: la si posa, se no
+              // i suoi pulsanti stanno sopra quelli della parete
+              if (!mostraGriglia) {
+                setSelezioneId(null);
+                setOggettoSel(null);
+              }
+            }}
           >
             <Icona nome="griglia" />
           </button>
@@ -4284,6 +4320,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
         onNuovaForma={creaForma}
         onPuntoTecnico={(pt) => setPuntiTecnici((punti) => [...punti, pt])}
         puntiTecnici={STRUMENTI_POSA_TECNICA.has(strumento) ? puntiTecnici : null}
+        onPuntiInSospeso={setPuntiInSospeso}
         onNuovoDatum={creaDatum}
         onNuovoForo={creaForo}
         onNuovoSmusso={creaSmusso}
@@ -5125,8 +5162,10 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
 
       {/* PARETE SELEZIONATA: il suo ambiente. Toccandola sulla foto si prende
           in mano, e da lì escono i due soli comandi che le servono — le sue
-          impostazioni e il cestino. È dove uno li cerca: sull'oggetto. */}
-      {!proposta && strumento === 'seleziona' && pareteInMano() && (
+          impostazioni e il cestino. È dove uno li cerca: sull'oggetto.
+          Con una forma in mano tocca a lei: i due gruppi stanno nello stesso
+          angolo dello schermo, e questi finivano coperti. */}
+      {!proposta && strumento === 'seleziona' && !selezionata && !oggettoSel && pareteInMano() && (
         <div className="azioni-flottanti" role="group" aria-label="Azioni della parete">
           <button
             className="azione-flottante modifica"
@@ -6244,14 +6283,28 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
                   mostraToast('info', 'Nessun lato allineato da unire.');
                   return;
                 }
+                const vt = vincoliDopoTopologia(poli.vincoli);
                 commitGeometria(
                   annotazioni.map((a) =>
                     a.id === poli.id
-                      ? ({ ...poli, punti: r.punti, segmenti: r.segmenti, origine: r.origine, vincoli: undefined, lati: undefined, offsetLati: undefined } as QuotaPoligono)
+                      ? ({
+                          ...poli,
+                          punti: r.punti,
+                          segmenti: r.segmenti,
+                          origine: r.origine,
+                          angoliRetti: angoliRettiDopo(poli.punti, r.punti, poli.angoliRetti),
+                          vincoli: vt.validi,
+                          lati: undefined,
+                          offsetLati: undefined
+                        } as QuotaPoligono)
                       : a
                   )
                 );
-                mostraToast('successo', `Uniti ${r.rimossi} vertici: lati allineati fusi.`);
+                mostraToast(
+                  'successo',
+                  `Uniti ${r.rimossi} vertici: lati allineati fusi.` +
+                    (vt.persi ? ` ${vt.persi} vincoli sui lati sono decaduti (indici cambiati).` : '')
+                );
               }}
               onQuotaAngolo={
                 // solo piante con calibrazione LINEARE (scala): con un piano
@@ -6566,15 +6619,29 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
               setQuotaInModifica(null);
               return;
             }
+            const vt = vincoliDopoTopologia(poli.vincoli);
             commitGeometria(
               annotazioni.map((a) =>
                 a.id === poli.id
-                  ? ({ ...poli, punti: r.punti, segmenti: r.segmenti, origine: r.origine, vincoli: undefined, lati: undefined, offsetLati: undefined } as QuotaPoligono)
+                  ? ({
+                      ...poli,
+                      punti: r.punti,
+                      segmenti: r.segmenti,
+                      origine: r.origine,
+                      angoliRetti: angoliRettiDopo(poli.punti, r.punti, poli.angoliRetti),
+                      vincoli: vt.validi,
+                      lati: undefined,
+                      offsetLati: undefined
+                    } as QuotaPoligono)
                   : a
               )
             );
             tornaAlPoligono();
-            mostraToast('successo', 'Lato eliminato: figura richiusa.');
+            mostraToast(
+              'successo',
+              'Lato eliminato: figura richiusa.' +
+                (vt.persi ? ` ${vt.persi} vincoli sui lati sono decaduti.` : '')
+            );
           };
           // controlli parametrici (ancore, blocco, elimina lato): solo piante, solo lati
           const extraPianta = foto.ePianta ? (
@@ -7034,7 +7101,7 @@ function QuotaInline({
   ancora?: AncoraSegmento | null;
   onAncora?: () => void;
 }) {
-  const [txt, setTxt] = useState(valore != null ? String(valore) : '');
+  const [txt, setTxt] = useState(valore != null ? String(valore).replace('.', ',') : '');
   const ref = useRef<HTMLInputElement>(null);
   const pannello = useRef<HTMLDivElement>(null);
   /** correzione misurata per restare interamente nello schermo */
@@ -7059,9 +7126,13 @@ function QuotaInline({
     if (dx !== 0 || dy !== 0) setAggiusta((a) => ({ dx: a.dx + dx, dy: a.dy + dy }));
   }, [x, y]);
   const conferma = () => {
-    const v = parseFloat(txt.replace(',', '.'));
-    if (!Number.isFinite(v) || v <= 0) {
+    if (txt.trim() === '') {
       onAnnulla();
+      return;
+    }
+    const v = analizzaMisura(txt);
+    if (v === null || v <= 0) {
+      mostraToast('errore', 'Misura non valida: scrivi un numero maggiore di zero.');
       return;
     }
     onConferma(v);
@@ -7078,18 +7149,16 @@ function QuotaInline({
         role="dialog"
         aria-label="Modifica quota"
       >
-        <div className="qi-riga">
-          <input
-            ref={ref}
-            type="number"
-            inputMode="decimal"
-            value={txt}
-            onChange={(e) => setTxt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') conferma();
-              if (e.key === 'Escape') onAnnulla();
-            }}
-          />
+        <div
+          className="qi-riga"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') onAnnulla();
+            if (e.key === 'Enter' && e.target === ref.current) conferma();
+          }}
+        >
+          {/* una casella di TESTO: quella numerica del telefono dove non è in
+              italiano butta la virgola, e 62,5 diventava 625 */}
+          <InputMisura inputRef={ref} valore={txt} onCambia={setTxt} etichetta="Misura" />
           <span className="qi-unita">{unita}</span>
           <button className="qi-ok" onClick={conferma} aria-label="Conferma">
             <Icona nome="check" dimensione={18} />
@@ -7215,33 +7284,30 @@ function ModaleOggetto({
 }) {
   const k = px ?? 1; // px per unità; senza scala si lavora in px
   const u = px != null ? unita : 'px';
-  const [d1, setD1] = useState(
-    String(
-      Math.round(((ogg.tipo === 'cerchio' ? (ogg.raggioPx ?? 0) : (ogg.larghezza ?? 0)) / k) * 100) /
-        100
-    )
-  );
-  const [d2, setD2] = useState(String(Math.round(((ogg.altezza ?? 0) / k) * 100) / 100));
+  const scritta = (px: number | undefined) =>
+    String(arrotondaMisura((px ?? 0) / k, unita)).replace('.', ',');
+  const [d1, setD1] = useState(scritta(ogg.tipo === 'cerchio' ? ogg.raggioPx : ogg.larghezza));
+  const [d2, setD2] = useState(scritta(ogg.altezza));
   const num = (s: string) => {
-    const v = parseFloat(s.replace(',', '.'));
-    return Number.isFinite(v) && v > 0 ? v : null;
+    const v = analizzaMisura(s);
+    return v !== null && v > 0 ? v : null;
   };
   return (
     <Modale titolo={ogg.tipo === 'cerchio' ? 'Cerchio' : 'Rettangolo'} onChiudi={onChiudi} centro>
       {ogg.tipo === 'cerchio' ? (
         <div className="campo">
           <label>Raggio ({u})</label>
-          <input type="number" inputMode="decimal" value={d1} onChange={(e) => setD1(e.target.value)} />
+          <InputMisura valore={d1} onCambia={setD1} etichetta="Raggio" />
         </div>
       ) : (
         <>
           <div className="campo">
             <label>Base ({u})</label>
-            <input type="number" inputMode="decimal" value={d1} onChange={(e) => setD1(e.target.value)} />
+            <InputMisura valore={d1} onCambia={setD1} etichetta="Base" />
           </div>
           <div className="campo">
             <label>Altezza ({u})</label>
-            <input type="number" inputMode="decimal" value={d2} onChange={(e) => setD2(e.target.value)} />
+            <InputMisura valore={d2} onCambia={setD2} etichetta="Altezza" />
           </div>
         </>
       )}
@@ -8400,12 +8466,12 @@ function EditorPoligono({
    */
   const riquadroChiusura = useMemo(() => {
     if (!chiusura) return null;
-    const arr = (v: number) => Math.round(v * 10) / 10;
+    const arr = (v: number) => arrotondaMisura(v, poli.unita);
     return {
       larghezza: arr(Math.max(...chiusura.vertici.map((p) => p[0]))),
       altezza: arr(Math.max(...chiusura.vertici.map((p) => p[1])))
     };
-  }, [chiusura]);
+  }, [chiusura, poli.unita]);
   // una forma si divide in teli solo se si sa quanto misura. Da cinque lati
   // in su la forma si ricostruisce dalle misure scritte e dal disegno
   // raddrizzato sul piano di riferimento: la foto serve, e va passata
@@ -8617,14 +8683,13 @@ function EditorPoligono({
             {numero !== undefined && (
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--testo-2)' }}>
                 n°
-                <input
-                  type="number"
+                <CampoNumero
+                  intero
                   min={1}
-                  value={numero}
-                  onChange={(e) => {
-                    const n = parseInt(e.target.value, 10);
-                    if (Number.isFinite(n) && n >= 1) onNumero(n);
-                  }}
+                  seVuoto="resta"
+                  valore={numero}
+                  onCambia={onNumero}
+                  etichetta="Numero nella sequenza"
                   style={{ width: 64 }}
                 />
               </label>
@@ -9214,7 +9279,8 @@ function EditorPoligono({
             };
             const patch = (id: string, p: Partial<OggettoPianta>) =>
               setOgg(oggetti.map((o) => (o.id === id ? { ...o, ...p } : o)));
-            const num = (v: string) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+            /** px → misura che si legge, coi decimali che servono nella sua unità */
+            const letta = (v: number) => arrotondaMisura(v / px, poli.unita);
             return (
               <div className="campo">
                 <label>Oggetti interni</label>
@@ -9256,31 +9322,31 @@ function EditorPoligono({
                         <>
                           <label style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
                             base
-                            <input
-                              type="number"
+                            <CampoNumero
                               style={{ width: 68 }}
-                              value={Math.round((o.larghezza ?? 0) / px)}
-                              onChange={(e) => patch(o.id, { larghezza: num(e.target.value) * px })}
+                              seVuoto="resta"
+                              valore={letta(o.larghezza ?? 0)}
+                              onCambia={(v) => v > 0 && patch(o.id, { larghezza: v * px })}
                             />
                           </label>
                           <label style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
                             alt.
-                            <input
-                              type="number"
+                            <CampoNumero
                               style={{ width: 68 }}
-                              value={Math.round((o.altezza ?? 0) / px)}
-                              onChange={(e) => patch(o.id, { altezza: num(e.target.value) * px })}
+                              seVuoto="resta"
+                              valore={letta(o.altezza ?? 0)}
+                              onCambia={(v) => v > 0 && patch(o.id, { altezza: v * px })}
                             />
                           </label>
                         </>
                       ) : (
                         <label style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
                           raggio
-                          <input
-                            type="number"
+                          <CampoNumero
                             style={{ width: 68 }}
-                            value={Math.round((o.raggioPx ?? 0) / px)}
-                            onChange={(e) => patch(o.id, { raggioPx: num(e.target.value) * px })}
+                            seVuoto="resta"
+                            valore={letta(o.raggioPx ?? 0)}
+                            onCambia={(v) => v > 0 && patch(o.id, { raggioPx: v * px })}
                           />
                         </label>
                       )}
@@ -9289,20 +9355,22 @@ function EditorPoligono({
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                       <label style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
                         → da orig.
-                        <input
-                          type="number"
+                        <CampoNumero
                           style={{ width: 68 }}
-                          value={Math.round((o.x - puntoOrigine.x) / px)}
-                          onChange={(e) => patch(o.id, { x: puntoOrigine.x + num(e.target.value) * px })}
+                          min={-Infinity}
+                          seVuoto="resta"
+                          valore={letta(o.x - puntoOrigine.x)}
+                          onCambia={(v) => patch(o.id, { x: puntoOrigine.x + v * px })}
                         />
                       </label>
                       <label style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
                         ↑ da orig.
-                        <input
-                          type="number"
+                        <CampoNumero
                           style={{ width: 68 }}
-                          value={Math.round((puntoOrigine.y - o.y) / px)}
-                          onChange={(e) => patch(o.id, { y: puntoOrigine.y - num(e.target.value) * px })}
+                          min={-Infinity}
+                          seVuoto="resta"
+                          valore={letta(puntoOrigine.y - o.y)}
+                          onCambia={(v) => patch(o.id, { y: puntoOrigine.y - v * px })}
                         />
                       </label>
                     </div>
@@ -9587,16 +9655,12 @@ function PannelloProprieta({
               </button>
               <label className="campo-moltiplicatore">
                 ×
-                <input
-                  type="number"
-                  inputMode="numeric"
+                <CampoNumero
+                  intero
                   min={1}
-                  value={ann.moltiplicatore ?? 1}
-                  aria-label="Numero di porte uguali"
-                  onChange={(e) => {
-                    const n = Math.round(Number(e.target.value));
-                    if (n >= 1) onModifica({ moltiplicatore: n } as Partial<Annotazione>);
-                  }}
+                  valore={ann.moltiplicatore ?? 1}
+                  etichetta="Numero di porte uguali"
+                  onCambia={(n) => onModifica({ moltiplicatore: n } as Partial<Annotazione>)}
                 />
               </label>
               <button
@@ -11183,14 +11247,25 @@ function SchedaParete({
   onProietta: (celle: number) => void;
 }) {
   const [nome, setNome] = useState(piano.nome ?? '');
-  /** le misure si scrivono come si leggono: un decimale, non quindici */
-  const scritta = (v: number) => String(Math.round(v * 10) / 10).replace('.', ',');
-  const [testoL, setTestoL] = useState(scritta(piano.larghezzaReale));
-  const [testoA, setTestoA] = useState(scritta(piano.altezzaReale));
+  /**
+   * Le misure si scrivono come si leggono: al decimo di millimetro, non con
+   * quindici cifre. Quanti decimali servano lo dice l'UNITÀ: con uno solo un
+   * riquadro di 0,85 metri diventava 0,9, e bastava dare un nome alla parete
+   * per allargare del sei per cento tutte le misure della foto.
+   */
+  const scritta = (v: number) => {
+    const cifre = piano.unita === 'm' ? 10000 : piano.unita === 'cm' ? 100 : 10;
+    return String(Math.round(v * cifre) / cifre).replace('.', ',');
+  };
+  const scrittaL = scritta(piano.larghezzaReale);
+  const scrittaA = scritta(piano.altezzaReale);
+  const [testoL, setTestoL] = useState(scrittaL);
+  const [testoA, setTestoA] = useState(scrittaA);
   const [unita, setUnita] = useState<Unita>(piano.unita);
   const celle = piano.celle ?? 1;
-  const larghezza = analizzaMisura(testoL);
-  const altezza = analizzaMisura(testoA);
+  // un campo non toccato tiene la SUA misura intera, non quella che si legge
+  const larghezza = testoL === scrittaL ? piano.larghezzaReale : analizzaMisura(testoL);
+  const altezza = testoA === scrittaA ? piano.altezzaReale : analizzaMisura(testoA);
   const valido = larghezza !== null && larghezza > 0 && altezza !== null && altezza > 0;
 
   return (

@@ -5,6 +5,7 @@ import {
   snapAngoliPoligono,
   fondiCollineari,
   eliminaLatoRichiudi,
+  angoliRettiDopo,
   statoSchizzo,
   risolviPianta,
   costruisciVincoliPianta,
@@ -638,5 +639,39 @@ describe('eliminaLatoRichiudi — elimina lato e richiudi', () => {
       { x: 50, y: 80 }
     ];
     expect(eliminaLatoRichiudi(punti, [], 0)).toBeNull();
+  });
+});
+
+describe('gli spigoli a squadro seguono il loro vertice', () => {
+  // una stanza a L: sei spigoli, tutti in posti diversi
+  const L: Punto[] = [
+    { x: 0, y: 0 },
+    { x: 400, y: 0 },
+    { x: 400, y: 200 },
+    { x: 200, y: 200 },
+    { x: 200, y: 400 },
+    { x: 0, y: 400 }
+  ];
+
+  it('tolto un lato, il novanta resta sullo spigolo dov’era', () => {
+    const r = eliminaLatoRichiudi(L, [], 1)!; // via il lato fra il vertice 1 e il 2
+    const retti = angoliRettiDopo(L, r.punti, [0, 4, 5])!;
+    expect(retti.map((i) => r.punti[i])).toEqual([L[0], L[4], L[5]]);
+  });
+
+  it('lo spigolo che non c’è più porta via il suo segno', () => {
+    const r = eliminaLatoRichiudi(L, [], 1)!;
+    expect(angoliRettiDopo(L, r.punti, [2])).toBeUndefined();
+    expect(angoliRettiDopo(L, r.punti, undefined)).toBeUndefined();
+  });
+
+  it('uniti due lati allineati, idem', () => {
+    const conInutile: Punto[] = [{ x: 0, y: 0 }, { x: 200, y: 0 }, { x: 400, y: 0 }, { x: 400, y: 300 }, { x: 0, y: 300 }];
+    const r = fondiCollineari(conInutile, [], 4)!;
+    expect(r.rimossi).toBe(1);
+    expect(angoliRettiDopo(conInutile, r.punti, [2, 3])!.map((i) => r.punti[i])).toEqual([
+      { x: 400, y: 0 },
+      { x: 400, y: 300 }
+    ]);
   });
 });

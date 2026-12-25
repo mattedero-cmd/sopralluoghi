@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react';
 import { Stage, Layer, Image as KonvaImage, Shape, Circle, Ellipse, Rect, Line } from 'react-konva';
 import type Konva from 'konva';
 
@@ -43,6 +43,15 @@ import {
 import type { RicercaBordi } from '../geometry/bordi';
 import { traslaAnnotazione } from './fabbrica';
 import { disegnaMirino } from './mirino';
+import {
+  conSecondoPunto,
+  giaPosato,
+  puntoFisso,
+  quantiPosati,
+  senzaIlGesto,
+  senzaUltimoPunto,
+  type Bozza
+} from './bozza';
 import { immagineDettaglio } from '../utils/immaginiCallout';
 import { eFormaEtichettabile, vociLegenda } from '../geometry/nomenclatura';
 import { omografiaPianoInversa } from '../geometry/omografia';
@@ -274,6 +283,12 @@ interface Props {
   onNuovaFilettatura: (ancora: Punto) => void;
   /** punti già posati della quota tecnica in corso (anteprima); null = inattivo */
   puntiTecnici: Punto[] | null;
+  /**
+   * Quanti punti ha già posati la forma che si sta disegnando (0 = nessuna).
+   * Serve a «Annulla»: con una forma a metà toglie l'ultimo punto di quella,
+   * non la finestra finita prima. Il comando arriva con `editor:togli-punto`.
+   */
+  onPuntiInSospeso?: (quanti: number) => void;
   onNuovoCallout: (sorgente: Rettangolo) => void;
   onCalibra: (p1: Punto, p2: Punto) => void;
   onPiano: (punti: [Punto, Punto, Punto, Punto]) => void;
@@ -285,65 +300,6 @@ interface Vista {
   scala: number;
   x: number;
   y: number;
-}
-
-type Bozza =
-  | { tipo: 'quota'; sottotipo: SottotipoQuota; p1: Punto; p2: Punto }
-  | { tipo: 'freccia'; p1: Punto; p2: Punto }
-  | { tipo: 'raggio'; centro: Punto; bordo: Punto }
-  | { tipo: 'calibra'; p1: Punto; p2: Punto }
-  | { tipo: 'rett'; p1: Punto; p2: Punto }
-  | { tipo: 'disegno'; punti: number[] }
-  | { tipo: 'callout'; inizio: Punto; corrente: Punto }
-  | { tipo: 'angolo'; punti: Punto[] }
-  | { tipo: 'quad'; punti: Punto[] }
-  | { tipo: 'poli'; punti: Punto[]; lati: number }
-  | { tipo: 'cerchio3p'; punti: Punto[] }
-  | { tipo: 'piano'; punti: Punto[] }
-  | { tipo: 'forLinea'; p1: Punto; p2: Punto }
-  | { tipo: 'forRett'; p1: Punto; p2: Punto }
-  | { tipo: 'forCerchio'; centro: Punto; bordo: Punto }
-  | { tipo: 'forPoli'; punti: Punto[] }
-  | { tipo: 'tecSmusso'; p1: Punto; p2: Punto }
-  | null;
-
-/** primo punto già fissato di una bozza a due punti */
-function puntoFisso(b: Bozza): Punto | null {
-  if (!b) return null;
-  switch (b.tipo) {
-    case 'quota':
-    case 'freccia':
-    case 'calibra':
-    case 'rett':
-    case 'forLinea':
-    case 'forRett':
-    case 'tecSmusso':
-      return b.p1;
-    case 'raggio':
-    case 'forCerchio':
-      return b.centro;
-    default:
-      return null;
-  }
-}
-
-/** aggiorna il secondo punto di una bozza a due punti */
-function conSecondoPunto(b: NonNullable<Bozza>, punto: Punto): NonNullable<Bozza> {
-  switch (b.tipo) {
-    case 'quota':
-    case 'freccia':
-    case 'calibra':
-    case 'rett':
-    case 'forLinea':
-    case 'forRett':
-    case 'tecSmusso':
-      return { ...b, p2: punto };
-    case 'raggio':
-    case 'forCerchio':
-      return { ...b, bordo: punto };
-    default:
-      return b;
-  }
 }
 
 const SCALA_MIN = 0.05;
@@ -375,6 +331,9 @@ export function StageEditor(p: Props) {
   const disegnoAttivo = useRef(false);
   /** punto iniziale del testo: se si trascina diventa l'ancora della freccia */
   const inizioTesto = useRef<Punto | null>(null);
+  /** angoli della calibrazione all'inizio del trascinamento: tornano quelli se
+   *  a metà arriva il secondo dito */
+  const angoliPrima = useRef<[Punto, Punto, Punto, Punto] | null>(null);
   /** contatore per ridisegnare quando una foto-dettaglio finisce di caricarsi */
   const [, setVersioneDettagli] = useState(0);
   /** true mentre due o più dita sono sullo schermo (zoom/pan): niente select/drag */
@@ -395,6 +354,35 @@ export function StageEditor(p: Props) {
   /** punto attualmente agganciato: dà isteresi allo snap (resta agganciato
    *  finché il dito non si allontana oltre la soglia di rilascio) */
   const snapCorrente = useRef<Punto | null>(null);
+
+  /**
+   * IL GESTO IN CORSO SI LASCIA PERDERE: arriva il secondo dito, o il telefono
+   * si riprende lo schermo (una chiamata, la tendina). Va via il punto che si
+   * stava cercando, e lo spigolo che si stava spostando torna dov'era: quello
+   * che si vede dev'essere quello che è salvato. I punti già posati restano.
+   */
+  const annullaGesto = () => {
+    setBozza(senzaIlGesto);
+    setPuntoPendente(null);
+    setPuntoLente(null);
+    setIndicatoreSnap(null);
+    setTracciaAuto(null);
+    setAnnLive(null);
+    disegnoAttivo.current = false;
+    annullaLongPress();
+  };
+
+  /** «Annulla» con una forma a metà: va via l'ultimo punto, non la forma prima */
+  useEffect(() => {
+    const handler = () => setBozza(senzaUltimoPunto);
+    window.addEventListener('editor:togli-punto', handler);
+    return () => window.removeEventListener('editor:togli-punto', handler);
+  }, []);
+  const inSospeso = quantiPosati(bozza);
+  const { onPuntiInSospeso } = p;
+  useEffect(() => {
+    onPuntiInSospeso?.(inSospeso);
+  }, [inSospeso, onPuntiInSospeso]);
 
   // I drafting multi-tocco (angolo, piano) si azzerano al cambio strumento
   useEffect(() => {
@@ -557,34 +545,38 @@ export function StageEditor(p: Props) {
     }
   };
 
-  const suTouchStart = (e: Konva.KonvaEventObject<TouchEvent>) => {
-    // appena un secondo dito tocca lo schermo si entra in "gesto a due dita":
-    // da qui in poi nessuna annotazione va selezionata o spostata, solo zoom/pan
-    if (e.evt.touches.length >= 2) {
-      gestoMulti.current = true;
-      setZoomInCorso(true);
-      // ferma SUBITO l'eventuale pan a un dito dello Stage già iniziato
-      stageRef.current?.stopDrag();
-      if (bozza) setBozza(null);
-      setPuntoPendente(null);
-      setPuntoLente(null);
-      setTracciaAuto(null);
-      disegnoAttivo.current = false;
-      annullaLongPress();
+  /**
+   * DUE DITA SULLO SCHERMO: si ingrandisce e ci si sposta, e basta. Da qui in
+   * poi nessuna annotazione va selezionata o spostata.
+   */
+  const iniziaGestoMulti = () => {
+    if (gestoMulti.current) return;
+    gestoMulti.current = true;
+    setZoomInCorso(true);
+    const stage = stageRef.current;
+    if (stage?.isDragging()) {
+      // un dito stava già spostando la foto: lo zoom riparte da dov'è arrivata
+      const { x, y } = stage.position();
+      stage.stopDrag();
+      setVista((v) => ({ ...v, x, y }));
     }
+    // il primo dito aveva preso in mano una forma o una maniglia: si molla
+    // SUBITO. Finché qualcosa è trascinato lo Stage non riceve il movimento
+    // delle dita, e la foto non si ingrandirebbe affatto
+    stage?.find((n: Konva.Node) => n.isDragging()).forEach((n) => n.stopDrag());
+    annullaGesto();
+  };
+
+  const suTouchStart = (e: Konva.KonvaEventObject<TouchEvent>) => {
+    if (e.evt.touches.length >= 2) iniziaGestoMulti();
   };
 
   const suTouchMove = (e: Konva.KonvaEventObject<TouchEvent>) => {
     const t = e.evt.touches;
     if (t.length !== 2) return;
     e.evt.preventDefault();
-    // due dita: pinch zoom + pan; qualunque bozza viene annullata
-    gestoMulti.current = true;
-    if (bozza) setBozza(null);
-    setPuntoPendente(null);
-    setPuntoLente(null);
-    setTracciaAuto(null);
-    disegnoAttivo.current = false;
+    // due dita: pinch zoom + pan
+    iniziaGestoMulti();
     const rect = contenitore.current?.getBoundingClientRect();
     if (!rect) return;
     const p1 = { x: t[0].clientX - rect.left, y: t[0].clientY - rect.top };
@@ -611,6 +603,16 @@ export function StageEditor(p: Props) {
     // si esce dal gesto solo quando TUTTE le dita sono state sollevate, così
     // togliendo un dito alla volta non parte uno spostamento involontario
     if (e.evt.touches.length === 0) {
+      gestoMulti.current = false;
+      setZoomInCorso(false);
+    }
+  };
+
+  /** il telefono si è ripreso lo schermo a metà gesto: non si resta appesi */
+  const suTouchCancel = (e: ReactTouchEvent) => {
+    annullaGesto();
+    pinch.current = null;
+    if (e.touches.length === 0) {
       gestoMulti.current = false;
       setZoomInCorso(false);
     }
@@ -951,6 +953,8 @@ export function StageEditor(p: Props) {
       }
       return;
     }
+    // strumenti a più punti: lo stesso punto toccato due volte conta una volta
+    const minimo = 8 / vista.scala;
     if (p.strumento === 'forPoligono') {
       const correnti = bozza?.tipo === 'forPoli' ? bozza.punti : [];
       if (correnti.length >= 3) {
@@ -961,6 +965,7 @@ export function StageEditor(p: Props) {
           return;
         }
       }
+      if (giaPosato(correnti, punto, minimo)) return;
       setBozza({ tipo: 'forPoli', punti: [...correnti, punto] });
       return;
     }
@@ -970,8 +975,12 @@ export function StageEditor(p: Props) {
       p.strumento === 'tecProgressiva'
     ) {
       // i punti sono gestiti dal genitore (anteprima + "Genera")
+      if (giaPosato(p.puntiTecnici ?? [], punto, minimo)) return;
       p.onPuntoTecnico(punto);
       return;
+    }
+    if (bozza && 'punti' in bozza && bozza.tipo !== 'disegno' && bozza.tipo !== 'poli') {
+      if (giaPosato(bozza.punti, punto, minimo)) return;
     }
     if (p.strumento === 'angolo') {
       const punti = bozza?.tipo === 'angolo' ? [...bozza.punti, punto] : [punto];
@@ -994,7 +1003,9 @@ export function StageEditor(p: Props) {
       return;
     }
     if (p.strumento === 'tri') {
-      const punti = bozza?.tipo === 'poli' ? [...bozza.punti, punto] : [punto];
+      const correnti = bozza?.tipo === 'poli' ? bozza.punti : [];
+      if (giaPosato(correnti, punto, minimo)) return;
+      const punti = [...correnti, punto];
       if (punti.length === 3) {
         setBozza(null);
         p.onNuovoPoligono(punti);
@@ -1014,6 +1025,7 @@ export function StageEditor(p: Props) {
           return;
         }
       }
+      if (giaPosato(correnti, punto, minimo)) return;
       setBozza({ tipo: 'poli', punti: [...correnti, punto], lati: 0 });
       return;
     }
@@ -1071,8 +1083,15 @@ export function StageEditor(p: Props) {
         // il secondo punto aggiorna l'anteprima in tempo reale
         if (bozza && puntoFisso(bozza)) setBozza(conSecondoPunto(bozza, punto));
       } else {
+        // gli stessi che al primo tocco non si agganciano: il dito trema
+        // sempre un po', e il lato scelto (o l'etichetta) scivolerebbe sullo
+        // spigolo più vicino
         const senzaSnap =
-          p.strumento === 'testo' || p.strumento === 'auto' || p.strumento === 'riferimento';
+          p.strumento === 'testo' ||
+          p.strumento === 'auto' ||
+          p.strumento === 'riferimento' ||
+          p.strumento === 'vincolo' ||
+          p.strumento === 'etichetta';
         punto = senzaSnap ? pos : applicaSnap(pos);
         if (p.strumento === 'auto') {
           setTracciaAuto((t) => (t ? [...t, pos.x, pos.y] : t));
@@ -1285,6 +1304,12 @@ export function StageEditor(p: Props) {
 
   const raggioManiglia = 15 / vista.scala;
 
+  /** la parete aggiustata si salva; se è arrivato il secondo dito torna com'era */
+  const fineManigliaPiano = () => {
+    if (gestoMulti.current) p.onPianoModificato?.([]);
+    else p.onPianoFine?.();
+  };
+
   const committaLive = () => {
     if (!annLive) return;
     const live = annLive;
@@ -1295,7 +1320,7 @@ export function StageEditor(p: Props) {
   const suggerimento = testoSuggerimento(p.strumento, bozza);
 
   return (
-    <div ref={contenitore} className="editor-stage">
+    <div ref={contenitore} className="editor-stage" onTouchCancel={suTouchCancel}>
       <Stage
         ref={stageRef}
         width={dimensioni.w}
@@ -1426,8 +1451,9 @@ export function StageEditor(p: Props) {
                   onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => {
                     const dx = e.target.x() - base.x;
                     const dy = e.target.y() - base.y;
-                    // sotto ~5px schermo è un tocco, non uno spostamento
-                    if (Math.hypot(dx, dy) * vista.scala < 5) {
+                    // sotto ~5px schermo è un tocco, non uno spostamento; e con
+                    // due dita si ingrandisce, non si sposta niente
+                    if (gestoMulti.current || Math.hypot(dx, dy) * vista.scala < 5) {
                       e.target.position(base);
                       return;
                     }
@@ -1598,7 +1624,7 @@ export function StageEditor(p: Props) {
                   fill="rgba(52,199,89,0.45)"
                   stroke="#34c759"
                   strokeWidth={2.5 / vista.scala}
-                  draggable
+                  draggable={!zoomInCorso}
                   onDragMove={(e) => {
                     const nuovo = { x: e.target.x() + raggioManiglia * 0.75, y: e.target.y() + raggioManiglia * 0.75 };
                     setPuntoLente(nuovo);
@@ -1608,8 +1634,11 @@ export function StageEditor(p: Props) {
                   }}
                   onDragEnd={(e) => {
                     setPuntoLente(null);
-                    e.target.position({ x: 0, y: 0 });
-                    p.onPianoFine?.();
+                    // a metà del SUO lato: se la parete non si è mossa nessuno
+                    // rimette a posto la maniglia, e finirebbe nell'angolo
+                    // della foto
+                    e.target.position({ x: pt.x - raggioManiglia * 0.75, y: pt.y - raggioManiglia * 0.75 });
+                    fineManigliaPiano();
                   }}
                 />
               ))}
@@ -1625,7 +1654,7 @@ export function StageEditor(p: Props) {
                   fill={giunzione ? 'rgba(52,199,89,0.45)' : 'rgba(255,196,0,0.4)'}
                   stroke={giunzione ? '#34c759' : '#ffc400'}
                   strokeWidth={(giunzione ? 3.5 : 3) / vista.scala}
-                  draggable
+                  draggable={!zoomInCorso}
                   onDragMove={(e) => {
                     const nuovo = { x: e.target.x(), y: e.target.y() };
                     setPuntoLente(nuovo);
@@ -1642,9 +1671,10 @@ export function StageEditor(p: Props) {
                     }
                     p.onPianoModificato?.(modifiche);
                   }}
-                  onDragEnd={() => {
+                  onDragEnd={(e) => {
                     setPuntoLente(null);
-                    p.onPianoFine?.();
+                    e.target.position({ x: pt.x, y: pt.y });
+                    fineManigliaPiano();
                   }}
                 />
                 );
@@ -1715,7 +1745,10 @@ export function StageEditor(p: Props) {
                   fill="rgba(47,129,247,0.4)"
                   stroke="#58a6ff"
                   strokeWidth={2.5 / vista.scala}
-                  draggable
+                  draggable={!zoomInCorso}
+                  onDragStart={() => {
+                    angoliPrima.current = p.calibQuad;
+                  }}
                   onDragMove={(e) => {
                     const nuovo = { x: e.target.x(), y: e.target.y() };
                     const nuovi = p.calibQuad!.map((q, j) => (j === i ? nuovo : q)) as [
@@ -1727,7 +1760,10 @@ export function StageEditor(p: Props) {
                     setPuntoLente(nuovo); // lente di ingrandimento come per le quote
                     p.onCalibQuad(nuovi);
                   }}
-                  onDragEnd={() => setPuntoLente(null)}
+                  onDragEnd={() => {
+                    setPuntoLente(null);
+                    if (gestoMulti.current && angoliPrima.current) p.onCalibQuad(angoliPrima.current);
+                  }}
                 />
               ))}
             </>
@@ -1763,7 +1799,10 @@ export function StageEditor(p: Props) {
                       fill="rgba(255,196,0,0.45)"
                       stroke="#ffc400"
                       strokeWidth={3 / vista.scala}
-                      draggable
+                      draggable={!zoomInCorso}
+                      onDragStart={() => {
+                        angoliPrima.current = angoli;
+                      }}
                       onDragMove={(e) => {
                         const nuovo = { x: e.target.x(), y: e.target.y() };
                         const nuovi = angoli.map((q, j) => (j === i ? nuovo : q)) as [
@@ -1775,7 +1814,11 @@ export function StageEditor(p: Props) {
                         setPuntoLente(nuovo);
                         p.onCalibGrigliaCorner(nuovi);
                       }}
-                      onDragEnd={() => setPuntoLente(null)}
+                      onDragEnd={() => {
+                        setPuntoLente(null);
+                        if (gestoMulti.current && angoliPrima.current)
+                          p.onCalibGrigliaCorner(angoliPrima.current);
+                      }}
                     />
                   ))}
                 </>
@@ -2529,8 +2572,13 @@ function ManiglieAnnotazione({
   onDistanzaInline?: (vincoloId: string, cliente: { x: number; y: number }) => void;
 }) {
   // distingue il tocco "secco" dal trascinamento: dopo un drag il click non
-  // deve aprire la modifica inline (Konva può emetterlo comunque)
+  // deve aprire la modifica inline (Konva può emetterlo comunque). Si azzera
+  // appena il dito torna giù: di solito dopo un drag il click NON arriva, e
+  // il segno rimasto si mangerebbe il primo tocco sul numero
   const trascinato = useRef(false);
+  const nuovoTocco = () => {
+    trascinato.current = false;
+  };
   const maniglia = (
     chiave: string,
     pos: Punto,
@@ -2546,6 +2594,7 @@ function ManiglieAnnotazione({
       stroke="#58a6ff"
       strokeWidth={2.5 / scala}
       draggable
+      onPointerDown={nuovoTocco}
       onDragStart={(e) => {
         trascinato.current = false;
         if (gestoMulti?.()) {
@@ -2874,6 +2923,7 @@ function ManiglieAnnotazione({
                   fill="rgba(47,129,247,0.35)"
                   stroke="#58a6ff"
                   strokeWidth={2.5 / scala}
+                  onPointerDown={nuovoTocco}
                   onClick={(e) => onTapManiglia(e, (cliente) => onDistanzaInline(v.id, cliente))}
                   onTap={(e) => onTapManiglia(e, (cliente) => onDistanzaInline(v.id, cliente))}
                 />

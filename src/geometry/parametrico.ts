@@ -1355,6 +1355,25 @@ export function eliminaLatoRichiudi(
 }
 
 /**
+ * GLI SPIGOLI DICHIARATI A SQUADRO SEGUONO IL LORO VERTICE.
+ *
+ * Tolto un lato gli indici slittano, e il novanta detto sullo stipite finirebbe
+ * sullo spigolo accanto: la forma vera del pezzo uscirebbe storta senza che
+ * nessuno l'abbia chiesto. Un vertice che non c'è più porta via il suo segno.
+ */
+export function angoliRettiDopo(
+  prima: readonly Punto[],
+  dopo: readonly Punto[],
+  retti: readonly number[] | undefined
+): number[] | undefined {
+  if (!retti?.length) return undefined;
+  const nuovi = retti
+    .map((i) => (prima[i] ? dopo.findIndex((q) => q.x === prima[i].x && q.y === prima[i].y) : -1))
+    .filter((i) => i >= 0);
+  return nuovi.length ? nuovi : undefined;
+}
+
+/**
  * SEMPLIFICA (§11): pulisce il perimetro rimuovendo i lati troppo CORTI
  * (collassandone i vertici) e fondendo quelli quasi COLLINEARI, così restano
  * solo i muri significativi. Rimappa l'origine. Restituisce null se non c'è
