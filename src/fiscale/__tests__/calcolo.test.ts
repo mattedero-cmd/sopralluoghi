@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Preventivo, RegimeFiscale, VocePreventivo } from '../../db/types';
-import { calcolaTotali } from '../calcolo';
+import { calcolaTotali, importoVoce } from '../calcolo';
 
 function voce(prezzo: number, qta: number, extra: Partial<VocePreventivo> = {}): VocePreventivo {
   return { id: Math.random().toString(36), descrizione: 'x', quantita: qta, unita: 'pz', prezzoUnitario: prezzo, ...extra };
@@ -26,6 +26,23 @@ function prev(regime: RegimeFiscale, voci: VocePreventivo[], extra: Partial<Prev
 }
 
 describe('calcolo fiscale del preventivo', () => {
+  it('le cifre scritte tornano al centesimo: voci → imponibile, imponibile + IVA → totale', () => {
+    const cent = (v: number) => Math.round(v * 100);
+    expect(calcolaTotali(prev('semplificato', [voce(145.93, 1)]))).toMatchObject({ imponibile: 145.93, iva: 32.1, totale: 178.03 });
+    let x = 7;
+    const caso = () => (x = (x * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    for (let i = 0; i < 400; i++) {
+      const voci = Array.from({ length: 1 + (i % 4) }, () =>
+        voce(Math.round(caso() * 10000) / 100, Math.round(caso() * 1000) / 100, i % 3 ? {} : { scontoPercento: 7.5, aliquotaIva: 10 })
+      );
+      const t = calcolaTotali(prev(i % 2 ? 'ordinario' : 'forfettario', voci, { scontoPercento: i % 5, cassaAttiva: true, cassaPercento: 4, ritenutaAttiva: true, ritenutaPercento: 20, bolloAttiva: true, bolloImporto: 2 }));
+      expect(cent(t.lordo) - cent(t.sconto)).toBe(cent(t.imponibile));
+      expect(cent(t.imponibile) + cent(t.cassa) + cent(t.iva) + cent(t.bollo)).toBe(cent(t.totale));
+      expect(cent(t.totale) - cent(t.ritenuta)).toBe(cent(t.netto));
+      if (i % 5 === 0) expect(voci.reduce((s, v) => s + cent(importoVoce(v)), 0)).toBe(cent(t.imponibile));
+    }
+  });
+
   it('forfettario: niente IVA/ritenuta/cassa, eventuale bollo', () => {
     const t = calcolaTotali(prev('forfettario', [voce(100, 1), voce(50, 2)], { bolloAttiva: true, bolloImporto: 2 }));
     expect(t.conIva).toBe(false);

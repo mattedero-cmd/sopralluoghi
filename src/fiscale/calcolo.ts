@@ -37,65 +37,65 @@ export interface TotaliPreventivo {
   conIva: boolean;
 }
 
-/** imponibile di una singola voce, già scontata */
-export function importoVoce(v: VocePreventivo): number {
-  const lordo = (v.quantita || 0) * (v.prezzoUnitario || 0);
-  const sconto = (lordo * (v.scontoPercento || 0)) / 100;
-  return lordo - sconto;
-}
-
+/** al centesimo; la spinta serve a 10,005, che nel calcolatore è 10,00499… */
 function arrotonda(v: number): number {
-  return Math.round(v * 100) / 100;
+  return Math.round(v * 100 + Math.sign(v) * 1e-7) / 100;
 }
 
+const lordoVoce = (v: VocePreventivo): number => arrotonda((v.quantita || 0) * (v.prezzoUnitario || 0));
+
+/** imponibile di una singola voce, già scontata: al centesimo, com'è scritta nel documento */
+export function importoVoce(v: VocePreventivo): number {
+  return arrotonda((v.quantita || 0) * (v.prezzoUnitario || 0) * (1 - (v.scontoPercento || 0) / 100));
+}
+
+/**
+ * Ogni importo si arrotonda PRIMA di sommarlo: il cliente rifà la somma con i
+ * numeri che legge, e imponibile più IVA deve fare il totale scritto sotto.
+ */
 export function calcolaTotali(p: Preventivo): TotaliPreventivo {
   const regime: RegimeFiscale = p.regime ?? 'forfettario';
   const conIva = regime !== 'forfettario';
+  const percento = (base: number, quanto: number | undefined) => arrotonda((base * (quanto || 0)) / 100);
+  const somma = (l: number[]) => arrotonda(l.reduce((s, x) => s + x, 0));
 
-  const lordo = p.voci.reduce((s, v) => s + (v.quantita || 0) * (v.prezzoUnitario || 0), 0);
-  const dopoVoci = p.voci.reduce((s, v) => s + importoVoce(v), 0);
-  const scontoDoc = (dopoVoci * (p.scontoPercento || 0)) / 100;
-  const imponibile = dopoVoci - scontoDoc;
-  const sconto = lordo - imponibile;
+  const lordo = somma(p.voci.map(lordoVoce));
+  const dopoVoci = somma(p.voci.map(importoVoce));
+  const imponibile = arrotonda(dopoVoci - percento(dopoVoci, p.scontoPercento));
 
   // cassa (rivalsa) solo se attiva e regime con IVA
-  const cassa = conIva && p.cassaAttiva ? (imponibile * (p.cassaPercento || 0)) / 100 : 0;
+  const cassa = conIva && p.cassaAttiva ? percento(imponibile, p.cassaPercento) : 0;
 
-  // IVA: per voce (aliquota voce) o con l'aliquota documento; la cassa, se
-  // concorre, viene ripartita proporzionalmente sull'imponibile
-  let iva = 0;
-  const baseIva = conIva ? imponibile + cassa : 0;
-  if (conIva && imponibile > 0) {
-    const fattoreScontoDoc = 1 - (p.scontoPercento || 0) / 100;
-    const fattoreCassa = imponibile > 0 ? (imponibile + cassa) / imponibile : 1;
-    for (const v of p.voci) {
-      const baseVoce = importoVoce(v) * fattoreScontoDoc * fattoreCassa;
-      const aliq = v.aliquotaIva ?? p.ivaPercento ?? 0;
-      iva += (baseVoce * aliq) / 100;
-    }
+  // IVA: per voce (aliquota voce) o con l'aliquota documento, un importo per
+  // aliquota; sconto del documento e cassa si ripartiscono in proporzione
+  const baseIva = conIva ? arrotonda(imponibile + cassa) : 0;
+  const perAliquota = new Map<number, number>();
+  for (const v of p.voci) {
+    const aliquota = v.aliquotaIva ?? p.ivaPercento ?? 0;
+    perAliquota.set(aliquota, (perAliquota.get(aliquota) ?? 0) + importoVoce(v));
   }
+  const iva =
+    dopoVoci > 0
+      ? somma([...perAliquota].map(([aliquota, importo]) => percento((baseIva * importo) / dopoVoci, aliquota)))
+      : 0;
 
   // ritenuta d'acconto sull'imponibile (regimi con IVA)
-  const ritenuta = conIva && p.ritenutaAttiva ? (imponibile * (p.ritenutaPercento || 0)) / 100 : 0;
-
-  const totaleSenzaBollo = imponibile + cassa + iva;
+  const ritenuta = conIva && p.ritenutaAttiva ? percento(imponibile, p.ritenutaPercento) : 0;
   // bollo: forfettario sopra soglia (di norma); per gli altri se attivato a mano
-  const bollo = p.bolloAttiva ? p.bolloImporto || 0 : 0;
-
-  const totale = totaleSenzaBollo + bollo;
-  const netto = totale - ritenuta;
+  const bollo = p.bolloAttiva ? arrotonda(p.bolloImporto || 0) : 0;
+  const totale = somma([imponibile, cassa, iva, bollo]);
 
   return {
-    lordo: arrotonda(lordo),
-    sconto: arrotonda(sconto),
-    imponibile: arrotonda(imponibile),
-    cassa: arrotonda(cassa),
-    baseIva: arrotonda(baseIva),
-    iva: arrotonda(iva),
-    ritenuta: arrotonda(ritenuta),
-    bollo: arrotonda(bollo),
-    totale: arrotonda(totale),
-    netto: arrotonda(netto),
+    lordo,
+    sconto: arrotonda(lordo - imponibile),
+    imponibile,
+    cassa,
+    baseIva,
+    iva,
+    ritenuta,
+    bollo,
+    totale,
+    netto: arrotonda(totale - ritenuta),
     conIva
   };
 }

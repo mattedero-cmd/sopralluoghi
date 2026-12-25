@@ -3204,7 +3204,7 @@ function ModaleIncolla({
   );
 
   return (
-    <Modale titolo="Incolla da testo" onChiudi={onChiudi}>
+    <Modale titolo="Incolla da testo" onChiudi={onChiudi} tieni={testo.trim() !== ''}>
       <p className="nest-sub">
         Incolla la lista, anche il riassunto di una discussione. Riconosco misure (
         <code>597x720</code>, <code>560 × 300</code>), quantità (<code>x4</code>,{' '}

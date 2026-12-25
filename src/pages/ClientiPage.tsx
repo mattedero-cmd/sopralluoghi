@@ -269,9 +269,11 @@ export function FormCliente({
   const [pec, setPec] = useState(iniziale?.pec ?? '');
   const [sdi, setSdi] = useState(iniziale?.sdi ?? '');
   const [note, setNote] = useState(iniziale?.note ?? '');
+  const campi = { nome, telefono, email, indirizzo, partitaIva, codiceFiscale, pec, sdi, note };
+  const scritto = Object.entries(campi).some(([k, v]) => v !== (iniziale?.[k as keyof typeof campi] ?? ''));
 
   return (
-    <Modale titolo={iniziale ? 'Dati del cliente' : 'Nuovo cliente'} onChiudi={onChiudi}>
+    <Modale titolo={iniziale ? 'Dati del cliente' : 'Nuovo cliente'} onChiudi={onChiudi} tieni={scritto}>
       <div className="campo">
         <label>Nome / ragione sociale *</label>
         <input autoFocus value={nome} onChange={(e) => setNome(e.target.value)} />

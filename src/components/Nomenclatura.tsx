@@ -176,7 +176,7 @@ export function Nomenclatura({
     const idsGruppo = new Set(gruppo.map((f) => f.id));
     let k = 0;
     const tutte = foto.map((f) => (idsGruppo.has(f.id) ? nuovo[k++] : f));
-    await riordinaFoto(tutte.map((f) => f.id));
+    await riordinaFoto(tutte);
   };
 
   const quante = foto.length;

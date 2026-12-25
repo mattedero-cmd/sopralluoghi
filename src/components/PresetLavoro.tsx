@@ -551,6 +551,7 @@ export function PresetLavoro({
       : {}),
     ...(tolti.length ? { materialiTolti: tolti } : {})
   });
+  const [allInizio] = useState(() => JSON.stringify(costruito()));
 
   const salva = () => {
     if (mancaMateriale) return;
@@ -598,6 +599,7 @@ export function PresetLavoro({
           : 'Preset del lavoro'
       }
       onChiudi={indietro}
+      tieni={!creazione && JSON.stringify(costruito()) !== allInizio}
     >
       <div className="preset-lavoro">
       {creazione ? (

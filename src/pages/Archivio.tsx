@@ -810,7 +810,14 @@ function FormCartella({
   const [etichetta, setEtichetta] = useState(iniziale?.etichetta ?? '');
   const [note, setNote] = useState(iniziale?.note ?? '');
   return (
-    <Modale titolo={titolo} onChiudi={onChiudi} centro>
+    <Modale
+      titolo={titolo}
+      onChiudi={onChiudi}
+      centro
+      tieni={
+        nome !== (iniziale?.nome ?? '') || etichetta !== (iniziale?.etichetta ?? '') || note !== (iniziale?.note ?? '')
+      }
+    >
       <div className="campo">
         <label>Nome (titolo del capitolo nel PDF)</label>
         <input autoFocus value={nome} onChange={(e) => setNome(e.target.value)} />
@@ -936,7 +943,11 @@ function FormProgetto({ cartellaId, onChiudi }: { cartellaId: string | null; onC
 
   const complesso = tipo === 'complesso';
   return (
-    <Modale titolo={complesso ? 'Nuovo progetto complesso' : 'Nuovo progetto veloce'} onChiudi={onChiudi}>
+    <Modale
+      titolo={complesso ? 'Nuovo progetto complesso' : 'Nuovo progetto veloce'}
+      onChiudi={onChiudi}
+      tieni={!!(nome || cliente || luogo || preset)}
+    >
       {complesso && <p className="passi-progetto">Passo 2 · i dati del progetto</p>}
       <div className="campo">
         <label>Nome del progetto *</label>

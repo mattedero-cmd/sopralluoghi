@@ -1711,7 +1711,12 @@ function FormSezione({
   const [nome, setNome] = useState(sezione?.nome ?? '');
   const [etichetta, setEtichetta] = useState(sezione?.etichetta ?? '');
   return (
-    <Modale titolo={sezione ? 'Modifica sezione' : 'Nuova sezione'} onChiudi={onChiudi} centro>
+    <Modale
+      titolo={sezione ? 'Modifica sezione' : 'Nuova sezione'}
+      onChiudi={onChiudi}
+      centro
+      tieni={nome !== (sezione?.nome ?? '') || etichetta !== (sezione?.etichetta ?? '')}
+    >
       <div className="campo">
         <label>Nome (es. Piano 1)</label>
         <input autoFocus value={nome} onChange={(e) => setNome(e.target.value)} />

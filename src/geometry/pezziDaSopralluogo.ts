@@ -13,7 +13,13 @@
 
 import type { Annotazione, Foto, Punto, QuotaPoligono, SegmentoQuota, Unita } from '../db/types';
 import { abbondanzaTotale, segmentiPoligono, segmentoELato } from '../db/types';
-import { diagonaliRomboTaglio, haAbbondanze, latiTriangoloTaglio } from './abbondanze';
+import {
+  abbondanzaAlVertice,
+  diagonaliRomboTaglio,
+  haAbbondanze,
+  latiTriangoloTaglio,
+  sbordiLati
+} from './abbondanze';
 import { misuraSegmento } from './calibrazione';
 import { misureElemento } from './calibrazione';
 import { nomeFormaPoligono, simboliPoligono } from './primitive';
@@ -441,26 +447,38 @@ export function ingombroTaglio(
     const lati4 = a.punti.length === 4 ? latiScritti(a) : null;
     if (lati4?.larghezza) ing.larghezza = lati4.larghezza;
     if (lati4?.altezza) ing.altezza = lati4.altezza;
-    const stimato = segs.some((s) => s.valore === null) && segs.some((s) => s.valore !== null);
+    // anche uno zero, scritto per sbaglio, è una misura che manca
+    const presa = (s: { valore: number | null }) => (s.valore ?? 0) > 0;
+    const stimato = segs.some((s) => !presa(s)) && segs.some(presa);
     // NIENTE QUOTE: l'ingombro lo dà la foto, e sopra ci si mette quel che si
     // sa delle abbondanze. Quelle sulla misura allungano i lati — quelle dei
     // lati orizzontali entrano nella larghezza, quelle dei verticali
     // nell'altezza; l'abbondanza perimetrale allarga da tutte e due le parti
     let extraL = 0;
     let extraA = 0;
-    for (const s of segs) {
-      const tot = abbondanzaTotale(s);
-      if (tot <= 0 || !segmentoELato(s, a.punti.length)) continue;
-      const p1 = a.punti[s.da];
-      const p2 = a.punti[s.a];
-      if (!p1 || !p2) continue;
-      const orizzontale = Math.abs(p2.x - p1.x) >= Math.abs(p2.y - p1.y);
-      if (orizzontale) extraL = Math.max(extraL, tot);
-      else extraA = Math.max(extraA, tot);
+    if (a.punti.length === 4) {
+      // su quattro lati si sa di quanto sborda ognuno, il suo compreso: la
+      // stessa regola del pezzo misurato per intero
+      const sbordi = sbordiLati(a, abbondanzaAlVertice);
+      const quad = ordinaQuad(a.punti).map((p) => a.punti.indexOf(p));
+      const di = (i: number, j: number) => sbordi[(quad[i] + 1) % 4 === quad[j] ? quad[i] : quad[j]];
+      extraL = di(0, 3) + di(1, 2);
+      extraA = di(0, 1) + di(3, 2);
+    } else {
+      for (const s of segs) {
+        const tot = abbondanzaTotale(s);
+        if (tot <= 0 || !segmentoELato(s, a.punti.length)) continue;
+        const p1 = a.punti[s.da];
+        const p2 = a.punti[s.a];
+        if (!p1 || !p2) continue;
+        const orizzontale = Math.abs(p2.x - p1.x) >= Math.abs(p2.y - p1.y);
+        if (orizzontale) extraL = Math.max(extraL, tot);
+        else extraA = Math.max(extraA, tot);
+      }
+      const giro = Math.max(0, a.abbPerimetro ?? 0);
+      extraL += 2 * giro;
+      extraA += 2 * giro;
     }
-    const giro = Math.max(0, a.abbPerimetro ?? 0);
-    extraL += 2 * giro;
-    extraA += 2 * giro;
     return {
       larghezza: mm(ing.larghezza + extraL, a.unita),
       altezza: mm(ing.altezza + extraA, a.unita),

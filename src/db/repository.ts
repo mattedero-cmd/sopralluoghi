@@ -1135,15 +1135,23 @@ export async function aggiornaFoto(
  * stanze come può — quella libera prima, quella occupata dopo — e si ritrova
  * la parete A nella stanza 3. Rimetterle in fila dopo vuol dire riscrivere
  * l'ordine di tutte insieme, non una per volta.
+ *
+ * Si riscrivono solo quelle che cambiano posto: riscrivere una foto vuol dire
+ * riscriverne i pixel, e con cento foto ogni freccia della nomenclatura
+ * rimetteva in archivio centosessanta mega.
  */
-export async function riordinaFoto(idsInOrdine: ID[]): Promise<void> {
-  if (idsInOrdine.length === 0) return;
+export async function riordinaFoto(inFila: Array<Pick<Foto, 'id' | 'ordine'>>): Promise<void> {
+  // i posti restano quelli che ci sono, se sono già tutti diversi
+  const posti = inFila.map((f) => f.ordine).sort((a, b) => a - b);
+  const distinti = posti.every((p, i) => i === 0 || p > posti[i - 1]);
+  const modifiche = inFila
+    .map((f, i) => ({ id: f.id, prima: f.ordine, ordine: distinti ? posti[i] : i }))
+    .filter((m) => m.ordine !== m.prima);
+  if (modifiche.length === 0) return;
   await scrivi('riordinare le foto', async () => {
     const adesso = ora();
     await db.transaction('rw', db.foto, async () => {
-      for (let i = 0; i < idsInOrdine.length; i++) {
-        await aggiornaMetaFoto(idsInOrdine[i], { ordine: i, modificataIl: adesso });
-      }
+      for (const m of modifiche) await aggiornaMetaFoto(m.id, { ordine: m.ordine, modificataIl: adesso });
     });
   });
 }

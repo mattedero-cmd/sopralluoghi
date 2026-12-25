@@ -266,6 +266,28 @@ describe('la forma è quella misurata', () => {
     expect(ingombroTaglio(finestra([]), FOTO)!.stimato).toBeUndefined();
   });
 
+  it('uno zero scritto per sbaglio vale come una misura che manca, e l’abbondanza di ogni lato resta la sua', () => {
+    const punti: P[] = [[0, 0], [300, 0], [300, 200], [0, 200]];
+    const finestra = (b: number | null, extra: object = {}, lati: Array<Partial<SegmentoQuota>> = []) =>
+      poli(
+        punti,
+        [
+          { da: 0, a: 1, valore: b },
+          { da: 1, a: 2, valore: null },
+          { da: 2, a: 3, valore: null },
+          { da: 0, a: 3, valore: 200 }
+        ].map((x, i) => ({ ...x, ...lati[i] })),
+        extra
+      );
+    for (const b of [0, null]) {
+      expect(ingombroTaglio(finestra(b), FOTO)).toMatchObject({ altezza: 2000, stimato: true });
+      expect(ingombroTaglio(finestra(b, { abbPerimetro: 2 }), FOTO)).toMatchObject({ altezza: 2040, stimato: true });
+      // sotto va a filo del pavimento: di là niente, sopra i suoi due
+      expect(ingombroTaglio(finestra(b, { abbPerimetro: 2 }, [{}, {}, { abbLato: 0 }]), FOTO)).toMatchObject({ altezza: 2020 });
+      expect(ingombroTaglio(finestra(b, {}, [{ abbLato: 5 }]), FOTO)).toMatchObject({ altezza: 2050, conAbbondanze: true });
+    }
+  });
+
   it('il perimetro di un rettangolo è base più altezza per due, anche in prospettiva', () => {
     const a = poli([[0, 0], [300, 0], [330, 600], [-20, 610]], [{ da: 0, a: 1, valore: 100 }, { da: 0, a: 3, valore: 200 }]);
     expect(perimetroReale(a)).toBe(600);

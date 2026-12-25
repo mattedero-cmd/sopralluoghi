@@ -68,11 +68,35 @@ describe('le foto senza i pixel', () => {
 
   it('in griglia hanno la miniatura e sono in ordine', async () => {
     const { p, f } = await casa();
-    await R.riordinaFoto([f[2].id, f[0].id, f[1].id]);
+    await R.riordinaFoto([f[2], f[0], f[1]]);
     const griglia = await fotoInGriglia(p.id);
     expect(griglia.map((x) => x.didascalia)).toEqual(['sala', 'bagno', 'cucina']);
     expect(testo(griglia[0].miniatura)).toBe('mini');
     expect('origine' in griglia[0]).toBe(false);
+  });
+
+  it('una freccia riscrive solo le due foto che si scambiano di posto', async () => {
+    const { p, f } = await casa();
+    const quarta = await R.aggiungiFoto(p.id, foto({ didascalia: 'terrazzo' }));
+    const legge = vi.spyOn(db.foto, 'get');
+    const scrive = vi.spyOn(db.foto, 'put');
+    await R.riordinaFoto([f[0], f[2], f[1], quarta]);
+    expect(legge.mock.calls.length + scrive.mock.calls.length).toBeLessThanOrEqual(4);
+    expect((await fotoInGriglia(p.id)).map((x) => x.didascalia)).toEqual(['bagno', 'sala', 'cucina', 'terrazzo']);
+    // una fila già giusta non si tocca
+    legge.mockClear();
+    scrive.mockClear();
+    await R.riordinaFoto(await fotoInGriglia(p.id));
+    expect(legge).not.toHaveBeenCalled();
+    expect(scrive).not.toHaveBeenCalled();
+    // due foto con lo stesso posto: si rinumera da capo
+    await db.foto.update(f[0].id, { ordine: 7 });
+    await db.foto.update(f[1].id, { ordine: 7 });
+    const [a, b, c, d] = await fotoInGriglia(p.id);
+    await R.riordinaFoto([d, a, b, c]);
+    expect((await fotoInGriglia(p.id)).map((x) => x.id)).toEqual([d.id, a.id, b.id, c.id]);
+    // e i pixel sono sempre i suoi
+    expect(testo((await db.foto.get(f[2].id))!.origine)).toBe('PIXEL sala');
   });
 
   it('all’avvio le foto si riguardano una volta sola, e quella col vecchio formato si converte', async () => {

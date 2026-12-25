@@ -70,18 +70,30 @@ export function Modale({
   titolo,
   onChiudi,
   children,
-  centro
+  centro,
+  tieni
 }: {
   titolo: string;
   onChiudi: () => void;
   children: ReactNode;
   centro?: boolean;
+  /**
+   * C'è qualcosa di scritto che chiudendo si perderebbe: toccare fuori non
+   * chiude più, ci vuole il pulsante. Un tocco di striscio in cima allo schermo
+   * buttava via la scheda di un cliente, o un progetto con tutti i suoi preset.
+   */
+  tieni?: boolean;
 }) {
+  /** il tocco è cominciato sul velo: una selezione di testo che ci finisce sopra non chiude */
+  const dalVelo = useRef(false);
   return (
     <div
       className={`velo${centro ? ' centro' : ''}`}
+      onPointerDown={(e) => {
+        dalVelo.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onChiudi();
+        if (e.target === e.currentTarget && dalVelo.current && !tieni) onChiudi();
       }}
     >
       <div className="modale" role="dialog" aria-label={titolo}>
