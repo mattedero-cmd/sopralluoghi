@@ -19,13 +19,14 @@
 
 import { useMemo } from 'react';
 import { segniDellAnteprima, type SegnoAnteprima } from '../geometry/anteprima';
-import type { Annotazione, Foto } from '../db/types';
+import type { Annotazione } from '../db/types';
+import type { FotoLeggera } from '../db/fotoLeggere';
 
 export function AnteprimaAnnotata({
   foto,
   annotazioni
 }: {
-  foto: Foto;
+  foto: FotoLeggera;
   annotazioni: Annotazione[] | undefined;
 }) {
   const segni = useMemo(

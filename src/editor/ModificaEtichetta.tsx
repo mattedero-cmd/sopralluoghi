@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { Foto } from '../db/types';
+import type { FotoInGriglia } from '../db/fotoLeggere';
 import { Modale, ImmagineBlob } from '../components/comuni';
 import { Icona } from '../components/Icona';
 
@@ -21,8 +21,8 @@ export function ModificaEtichetta({
 }: {
   lettera: string;
   descrizione: string;
-  dettagli: Foto[];
-  candidati: Foto[];
+  dettagli: FotoInGriglia[];
+  candidati: FotoInGriglia[];
   onApplica: (m: { lettera: string; descrizione: string }) => void;
   onAggiungiDettaglio: (file: File) => void;
   onCollega: (id: string) => void;

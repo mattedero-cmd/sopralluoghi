@@ -102,7 +102,8 @@ export function ClientiPage() {
 // ---------------------------------------------------------------------------
 
 export function ClientePage({ id }: { id: string }) {
-  const cliente = useLiveQuery(() => db.clienti.get(id), [id]);
+  // null = non c'è più (la pagina restava bianca, senza un pulsante per uscirne)
+  const cliente = useLiveQuery(async () => (await db.clienti.get(id)) ?? null, [id]);
   const progetti = useLiveQuery(async () => {
     const lista = await db.progetti.where('clienteId').equals(id).toArray();
     return lista.sort((a, b) => b.modificatoIl - a.modificatoIl);
@@ -119,11 +120,14 @@ export function ClientePage({ id }: { id: string }) {
     return (
       <div className="app">
         <header className="barra">
-          <button className="btn icona" onClick={() => naviga({ nome: 'clienti' })}>
+          <button className="btn icona" aria-label="Indietro" onClick={() => naviga({ nome: 'clienti' })}>
             ←
           </button>
           <h1>Cliente non trovato</h1>
         </header>
+        <main className="contenuto">
+          <p className="vuoto">Questo cliente non è più in rubrica.</p>
+        </main>
       </div>
     );
   }

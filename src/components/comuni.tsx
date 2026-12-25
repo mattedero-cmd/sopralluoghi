@@ -1,7 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useStore } from '../state/store';
 import { toastStore, chiudiToast } from '../state/toast';
 import { saveStatusStore } from '../state/saveStatus';
+import { condividiAdesso, condivisioneInAttesa, scaricaEDillo } from '../utils/share';
 import { Icona, type NomeIcona } from './Icona';
 
 // ---------------------------------------------------------------------------
@@ -95,6 +96,8 @@ export interface RichiestaConferma {
   titolo: string;
   messaggio: string;
   testoConferma?: string;
+  /** non elimina niente: il pulsante non è rosso */
+  innocua?: boolean;
   onConferma: () => void;
 }
 
@@ -111,16 +114,46 @@ export function ConfermaDialog({
       <p style={{ whiteSpace: 'pre-line' }}>{richiesta.messaggio}</p>
       <div className="riga-pulsanti">
         <button className="btn" onClick={onChiudi}>
-          Annulla
+          {richiesta.innocua ? 'Chiudi' : 'Annulla'}
         </button>
         <button
-          className="btn pericolo"
+          className={richiesta.innocua ? 'btn primario' : 'btn pericolo'}
           onClick={() => {
             richiesta.onConferma();
             onChiudi();
           }}
         >
           {richiesta.testoConferma ?? 'Elimina'}
+        </button>
+      </div>
+    </Modale>
+  );
+}
+
+/**
+ * Il documento è pronto ma il tocco che l'ha chiesto è già vecchio: il telefono
+ * ne vuole un altro per aprire la condivisione. Toccare fuori non chiude: si
+ * perderebbe un PDF che ha richiesto un minuto.
+ */
+export function CondivisionePronta() {
+  const pronta = useStore(condivisioneInAttesa);
+  if (!pronta) return null;
+  const poi = (fai?: () => void) => () => {
+    condivisioneInAttesa.set(null);
+    fai?.();
+  };
+  return (
+    <Modale titolo="Il file è pronto" onChiudi={() => {}} centro>
+      <p style={{ overflowWrap: 'anywhere' }}>{pronta.file.name}</p>
+      <div className="riga-pulsanti">
+        <button className="btn" onClick={poi()}>
+          Chiudi
+        </button>
+        <button className="btn" onClick={poi(() => scaricaEDillo(pronta.file))}>
+          Scarica
+        </button>
+        <button className="btn primario" onClick={poi(() => void condividiAdesso(pronta))}>
+          Condividi
         </button>
       </div>
     </Modale>
@@ -138,6 +171,9 @@ export interface VoceMenu {
   onClick: () => void;
 }
 
+/** quanto resta fra il menu e il bordo dello schermo (lo stesso in `.menu-contesto`) */
+const MARGINE_MENU = 10;
+
 export function MenuContesto({
   posizione,
   titolo,
@@ -153,13 +189,29 @@ export function MenuContesto({
   voci: VoceMenu[];
   onChiudi: () => void;
 }) {
-  const stile: React.CSSProperties = {
-    top: Math.min(posizione.y, window.innerHeight - voci.length * 52 - (titolo ? 80 : 20)),
-    left: Math.min(posizione.x, window.innerWidth - 240)
-  };
+  // Il posto si decide sulla misura VERA: a contare le voci si sbagliava — con
+  // sette voci e il nome lungo «Elimina» finiva sotto lo schermo, e il menu
+  // della bussola, col telefono in orizzontale, cominciava sopra. Se non ci sta
+  // comunque, scorre (vedi `.menu-contesto`).
+  const riquadro = useRef<HTMLDivElement>(null);
+  const [posto, setPosto] = useState({ top: posizione.y, left: posizione.x });
+  useLayoutEffect(() => {
+    const el = riquadro.current;
+    if (!el) return;
+    const dentro = (chiesto: number, misura: number, schermo: number) =>
+      Math.max(MARGINE_MENU, Math.min(chiesto, schermo - misura - MARGINE_MENU));
+    const metti = () =>
+      setPosto({
+        top: dentro(posizione.y, el.offsetHeight, window.innerHeight),
+        left: dentro(posizione.x, el.offsetWidth, window.innerWidth)
+      });
+    metti();
+    window.addEventListener('resize', metti);
+    return () => window.removeEventListener('resize', metti);
+  }, [posizione.x, posizione.y, voci.length, titolo]);
   return (
     <div className="velo" style={{ background: 'rgba(0,0,0,0.25)' }} onClick={onChiudi}>
-      <div className="menu-contesto" style={stile} onClick={(e) => e.stopPropagation()}>
+      <div ref={riquadro} className="menu-contesto" style={posto} onClick={(e) => e.stopPropagation()}>
         {titolo && <div className="titolo-menu">{titolo}</div>}
         {voci.map((v) => (
           <button

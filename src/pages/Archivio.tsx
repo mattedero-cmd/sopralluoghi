@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
+import { fotoLeggere } from '../db/fotoLeggere';
 import type { Cartella, DisegnoSvg, LavoroNesting, PresetProgetto, Progetto, TipoProgetto } from '../db/types';
 import { PresetLavoro } from '../components/PresetLavoro';
 import {
@@ -27,6 +28,7 @@ import {
 import { naviga } from '../router';
 import { condividiOScarica, nomeFileSicuro } from '../utils/share';
 import { unaVolta } from '../utils/unaVolta';
+import { alberatura } from '../utils/cartelle';
 import { nuovoId } from '../utils/id';
 import { eSvg, misureSvg, nomeDaFile } from '../utils/svgDisegno';
 import type { OpzioniReport } from '../pdf/report';
@@ -102,59 +104,34 @@ export function Archivio({ cartellaId }: { cartellaId: string | null }) {
   const [anteprima, setAnteprima] = useState<{ blob: Blob; titolo: string } | null>(null);
   const [pdfInCorso, setPdfInCorso] = useState<string | null>(null);
 
-  const corrente = useLiveQuery(
-    async () => (cartellaId ? await db.cartelle.get(cartellaId) : undefined),
-    [cartellaId]
-  );
-  const cartelle = useLiveQuery(
-    async () => {
-      const tutte = await db.cartelle.toArray();
-      return tutte
-        .filter((c) => c.parentId === cartellaId)
-        .sort((a, b) => a.nome.localeCompare(b.nome, 'it'));
-    },
-    [cartellaId]
-  );
-  const progetti = useLiveQuery(
-    async () => {
-      const tutti = await db.progetti.toArray();
-      return tutti
-        .filter((p) => p.cartellaId === cartellaId)
-        .sort((a, b) => b.modificatoIl - a.modificatoIl);
-    },
-    [cartellaId]
-  );
-  const lavori = useLiveQuery(
-    async () => {
-      const tutti = await db.nesting.toArray();
-      // quello che sta DENTRO un progetto non è sciolto qui: si trova
-      // aprendo il sopralluogo a cui appartiene
-      return tutti
-        .filter((l) => (l.cartellaId ?? null) === cartellaId && !l.progettoId)
-        .sort((a, b) => b.modificatoIl - a.modificatoIl);
-    },
-    [cartellaId]
-  );
-  const disegni = useLiveQuery(
-    async () => {
-      const tutti = await db.disegni.toArray();
-      return tutti
-        .filter((d) => (d.cartellaId ?? null) === cartellaId && !d.progettoId)
-        .sort((a, b) => b.modificatoIl - a.modificatoIl);
-    },
-    [cartellaId]
-  );
-  const percorso = useLiveQuery(async () => {
-    const lista: Cartella[] = [];
-    let id = cartellaId;
-    while (id) {
-      const c = await db.cartelle.get(id);
-      if (!c) break;
-      lista.unshift(c);
-      id = c.parentId;
-    }
-    return lista;
+  const qui = useLiveQuery(async () => {
+    const [tutte, tuttiProgetti, tuttiLavori, tuttiDisegni] = await Promise.all([
+      db.cartelle.toArray(),
+      db.progetti.toArray(),
+      db.nesting.toArray(),
+      db.disegni.toArray()
+    ]);
+    const albero = alberatura(tutte);
+    const cIsono = new Set(tuttiProgetti.map((p) => p.id));
+    // quello che sta DENTRO un progetto non è sciolto qui: si trova aprendo il
+    // sopralluogo a cui appartiene (se c'è ancora)
+    const sciolto = (x: { cartellaId?: string | null; progettoId?: string | null }) =>
+      albero.casa(x.cartellaId) === cartellaId && !(x.progettoId && cIsono.has(x.progettoId));
+    const recente = (a: { modificatoIl: number }, b: { modificatoIl: number }) =>
+      b.modificatoIl - a.modificatoIl;
+    return {
+      /** null = la cartella di questo indirizzo non c'è più */
+      corrente: cartellaId ? (tutte.find((c) => c.id === cartellaId) ?? null) : undefined,
+      percorso: albero.percorso(cartellaId),
+      cartelle: tutte
+        .filter((c) => albero.madre(c.id) === cartellaId)
+        .sort((a, b) => a.nome.localeCompare(b.nome, 'it')),
+      progetti: tuttiProgetti.filter((p) => albero.casa(p.cartellaId) === cartellaId).sort(recente),
+      lavori: tuttiLavori.filter(sciolto).sort(recente),
+      disegni: tuttiDisegni.filter(sciolto).sort(recente)
+    };
   }, [cartellaId]);
+  const { corrente, percorso, cartelle, progetti, lavori, disegni } = qui ?? {};
 
   const generaReport = async (cartella: Cartella, opzioni: OpzioniReport) => {
     try {
@@ -383,7 +360,7 @@ export function Archivio({ cartellaId }: { cartellaId: string | null }) {
           className="btn icona"
           aria-label="Nesting: ottimizzazione del taglio"
           title="Nesting: ottimizzazione del taglio"
-          onClick={() => naviga({ nome: 'nesting', dentro: cartellaId ?? undefined })}
+          onClick={() => naviga({ nome: 'nesting', dentro: corrente?.id })}
         >
           <Icona nome="griglia" />
         </button>
@@ -408,6 +385,15 @@ export function Archivio({ cartellaId }: { cartellaId: string | null }) {
 
         {ricerca.trim() ? (
           <RisultatiRicerca query={ricerca.trim()} />
+        ) : corrente === null ? (
+          // ci si torna col gesto «indietro» dopo averla eliminata: creare qui
+          // un progetto voleva dire metterlo in una cartella che non c'è
+          <div className="vuoto">
+            <p>Questa cartella non è più in archivio.</p>
+            <button className="btn primario" onClick={() => naviga({ nome: 'archivio', cartellaId: null })}>
+              Vai all’archivio
+            </button>
+          </div>
         ) : (
           <>
             <nav className="briciole">
@@ -1015,32 +1001,20 @@ export function SelettoreCartella({
   );
   const albero = useMemo(() => {
     if (!cartelle) return [];
-    const escluse = new Set<string>();
-    if (escludiCartellaId) {
-      // escludi la cartella stessa e tutte le discendenti (evita cicli)
-      escluse.add(escludiCartellaId);
-      let aggiunte = true;
-      while (aggiunte) {
-        aggiunte = false;
-        for (const c of cartelle) {
-          if (c.parentId && escluse.has(c.parentId) && !escluse.has(c.id)) {
-            escluse.add(c.id);
-            aggiunte = true;
-          }
-        }
-      }
-    }
+    const { casa, madre, conDiscendenti } = alberatura(cartelle);
+    // escludi la cartella stessa e tutte le discendenti (evita cicli)
+    const escluse = new Set(escludiCartellaId ? conDiscendenti(escludiCartellaId) : []);
     type Riga =
       | { tipo: 'cartella'; c: Cartella; livello: number }
       | { tipo: 'progetto'; p: Progetto; livello: number };
     const righe: Riga[] = [];
     const progettiDi = (cartellaId: string | null) =>
       (progetti ?? [])
-        .filter((p) => (p.cartellaId ?? null) === cartellaId && p.id !== escludiProgettoId)
+        .filter((p) => casa(p.cartellaId) === cartellaId && p.id !== escludiProgettoId)
         .sort((a, b) => a.nome.localeCompare(b.nome, 'it'));
     const aggiungi = (parentId: string | null, livello: number) => {
       cartelle
-        .filter((c) => c.parentId === parentId && !escluse.has(c.id))
+        .filter((c) => madre(c.id) === parentId && !escluse.has(c.id))
         .sort((a, b) => a.nome.localeCompare(b.nome, 'it'))
         .forEach((c) => {
           righe.push({ tipo: 'cartella', c, livello });
@@ -1116,40 +1090,42 @@ export function SelettoreCartella({
 }
 
 function RisultatiRicerca({ query }: { query: string }) {
-  const risultati = useLiveQuery(async () => {
-    const q = query.toLowerCase();
-    const [progetti, foto, clienti, preventivi] = await Promise.all([
+  // Si legge una volta e si filtra mentre si scrive. A ogni lettera si
+  // ricaricava tutto l'archivio, immagini comprese: con molte foto il telefono
+  // chiudeva l'app a metà parola. Le foto arrivano dopo, sono le più lente.
+  const archivio = useLiveQuery(async () => {
+    const [progetti, clienti, preventivi] = await Promise.all([
       db.progetti.toArray(),
-      db.foto.toArray(),
       db.clienti.toArray(),
       db.preventivi.toArray()
     ]);
-    const progettiTrovati = progetti.filter((p) =>
-      [p.nome, p.cliente, p.luogo, p.note].some((t) => t.toLowerCase().includes(q))
-    );
-    const fotoTrovate = foto.filter((f) =>
-      [f.didascalia, f.noteDato].some((t) => t.toLowerCase().includes(q))
-    );
-    const clientiTrovati = clienti.filter((c) =>
-      [c.nome, c.telefono, c.email, c.indirizzo, c.note].some((t) => t.toLowerCase().includes(q))
-    );
-    const preventiviTrovati = preventivi.filter(
-      (p) =>
-        p.numero.toLowerCase().includes(q) ||
-        p.note.toLowerCase().includes(q) ||
-        p.voci.some((v) => v.descrizione.toLowerCase().includes(q))
-    );
-    const nomiProgetto = new Map(progetti.map((p) => [p.id, p.nome]));
-    return { progettiTrovati, fotoTrovate, clientiTrovati, preventiviTrovati, nomiProgetto };
-  }, [query]);
+    return { progetti, clienti, preventivi };
+  }, []);
+  const foto = useLiveQuery(() => fotoLeggere(), []);
 
-  if (!risultati) return null;
-  const { progettiTrovati, fotoTrovate, clientiTrovati, preventiviTrovati, nomiProgetto } =
-    risultati;
+  if (!archivio) return null;
+  const q = query.toLowerCase();
+  const progettiTrovati = archivio.progetti.filter((p) =>
+    [p.nome, p.cliente, p.luogo, p.note].some((t) => t.toLowerCase().includes(q))
+  );
+  const fotoTrovate = (foto ?? []).filter((f) =>
+    [f.didascalia, f.noteDato].some((t) => t.toLowerCase().includes(q))
+  );
+  const clientiTrovati = archivio.clienti.filter((c) =>
+    [c.nome, c.telefono, c.email, c.indirizzo, c.note].some((t) => t.toLowerCase().includes(q))
+  );
+  const preventiviTrovati = archivio.preventivi.filter(
+    (p) =>
+      p.numero.toLowerCase().includes(q) ||
+      p.note.toLowerCase().includes(q) ||
+      p.voci.some((v) => v.descrizione.toLowerCase().includes(q))
+  );
+  const nomiProgetto = new Map(archivio.progetti.map((p) => [p.id, p.nome]));
 
   return (
     <>
-      {progettiTrovati.length === 0 &&
+      {foto &&
+        progettiTrovati.length === 0 &&
         fotoTrovate.length === 0 &&
         clientiTrovati.length === 0 &&
         preventiviTrovati.length === 0 && (
@@ -1205,6 +1181,7 @@ function RisultatiRicerca({ query }: { query: string }) {
           </span>
         </button>
       ))}
+      {!foto && <p className="aiuto">Cerco anche fra le foto…</p>}
     </>
   );
 }

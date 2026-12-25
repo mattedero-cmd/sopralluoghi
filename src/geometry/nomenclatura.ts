@@ -1,4 +1,5 @@
 import type { Annotazione, Cartella, Foto, Progetto } from '../db/types';
+import type { FotoLeggera } from '../db/fotoLeggere';
 
 /**
  * Nomenclatura strutturata delle forme.
@@ -94,7 +95,7 @@ export function eFormaEtichettabile(a: Annotazione): boolean {
  * quelle del progetto: dentro una sezione etichettata le lettere ripartono da
  * A (vedi `gruppiDiLettere`).
  */
-export function etichettaFoto(foto: Foto, fotoDelProgetto: Foto[]): string {
+export function etichettaFoto(foto: FotoLeggera, fotoDelProgetto: FotoLeggera[]): string {
   const manuale = foto.etichetta?.trim();
   if (manuale) return manuale;
   const ordinate = [...fotoDelProgetto].sort((a, b) => a.ordine - b.ordine);
@@ -153,10 +154,10 @@ export function etichettaDalNome(didascalia: string | undefined): string | null 
  * tutti e due percorso vuoto, e non per questo condividono le lettere.
  */
 function gruppiDiLettere(
-  foto: Foto[],
+  foto: FotoLeggera[],
   percorsoDi: (fotoId: string) => string[]
 ): Map<string, string> {
-  const gruppi = new Map<string, Foto[]>();
+  const gruppi = new Map<string, FotoLeggera[]>();
   for (const f of foto) {
     const k = `${f.progettoId ?? ''}\u0000${percorsoDi(f.id).join(' ')}`;
     if (!gruppi.has(k)) gruppi.set(k, []);
@@ -176,7 +177,7 @@ function gruppiDiLettere(
  * come le chiama l'app — lo ZIP, che le mette in cartelle per sezione.
  */
 export function etichetteFotoDelProgetto(
-  foto: Foto[],
+  foto: FotoLeggera[],
   progetto: Pick<Progetto, 'cartellaId' | 'etichetta' | 'sezioni'>,
   cartelle: Cartella[] = []
 ): Map<string, string> {
@@ -285,7 +286,7 @@ export function eCopiaEtichetta(a: Annotazione): boolean {
  * stesso gruppo (una sola cartella).
  */
 export function numeriProgetto(
-  fotoProgetto: Foto[],
+  fotoProgetto: FotoLeggera[],
   annotazioniDi: (fotoId: string) => Annotazione[],
   percorsoDi: (fotoId: string) => string[] = () => []
 ): Map<string, NumeroForma> {
@@ -433,7 +434,7 @@ export function codiceLocaleForma(a: Annotazione, numeri: Map<string, NumeroForm
 export function ordinePerNumero(
   a: Annotazione,
   numeroDesiderato: number,
-  fotoProgetto: Foto[],
+  fotoProgetto: FotoLeggera[],
   annotazioniDi: (fotoId: string) => Annotazione[],
   /**
    * Il percorso di ogni foto (cartelle, progetto, sezione etichettata). Va
@@ -449,7 +450,7 @@ export function ordinePerNumero(
   const mia = ordinate.find((f) => f.id === a.fotoId);
   if (!mia) return null;
   const etichette = gruppiDiLettere(fotoProgetto, percorsoDi);
-  const chiaveGruppo = (f: Foto) =>
+  const chiaveGruppo = (f: FotoLeggera) =>
     `${f.progettoId ?? ''}\u0000${percorsoDi(f.id).join(' ')}\u0000${etichette.get(f.id) ?? ''}`;
   const lbl = chiaveGruppo(mia);
   // tutte le forme del gruppo (stesso percorso e stessa etichetta foto),
@@ -524,7 +525,7 @@ export function percorsoDellaFoto(
 export function numeriDelProgetto(
   progetto: Pick<Progetto, 'cartellaId' | 'etichetta' | 'sezioni'>,
   cartelle: Cartella[],
-  foto: Foto[],
+  foto: FotoLeggera[],
   annotazioni: Annotazione[]
 ): Map<string, NumeroForma> {
   const ordinate = [...foto].sort((a, b) => a.ordine - b.ordine);

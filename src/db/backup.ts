@@ -1,7 +1,10 @@
-import JSZip from 'jszip';
 import type { Table } from 'dexie';
 import { db } from './db';
 import { eliminati } from './eliminati';
+import type { FotoLeggera } from './fotoLeggere';
+import { alberatura } from '../utils/cartelle';
+import { blobOrigine } from '../utils/image';
+import { apriZip, ScrittoreZip, type LettoreZip } from '../utils/zip';
 import type {
   Annotazione,
   Cartella,
@@ -18,7 +21,7 @@ import type {
 
 const VERSIONE_BACKUP = 5;
 
-type MetaFoto = Omit<Foto, 'origine' | 'miniatura'>;
+type MetaFoto = FotoLeggera;
 
 /**
  * UN'ANNOTAZIONE COME VIAGGIA IN UN JSON.
@@ -124,14 +127,17 @@ interface ManifestBackup {
 /**
  * Backup locale su file: rete di sicurezza indipendente da qualsiasi
  * servizio cloud. Contiene TUTTO: struttura, metadati e foto originali.
+ *
+ * Le foto passano una alla volta (vedi `utils/zip`): tutte insieme in memoria
+ * non ci stanno, e il backup non riusciva proprio a chi aveva più da perdere.
  */
 export async function esportaBackup(avanzamento?: Avanzamento): Promise<Blob> {
   avanzamento?.('Lettura archivio…');
-  const [cartelle, progetti, foto, annotazioni, impostazioni, clienti, preventivi, nesting, disegni, porte] =
+  const [cartelle, progetti, idFoto, annotazioni, impostazioni, clienti, preventivi, nesting, disegni, porte] =
     await Promise.all([
       db.cartelle.toArray(),
       db.progetti.toArray(),
-      db.foto.toArray(),
+      db.foto.toCollection().primaryKeys(),
       db.annotazioni.toArray(),
       db.impostazioni.get('app'),
       db.clienti.toArray(),
@@ -143,13 +149,25 @@ export async function esportaBackup(avanzamento?: Avanzamento): Promise<Blob> {
 
   // le foto dei dettagli sono byte: nello zip stanno come file, non nel JSON
   const staccate = staccaDettagli(annotazioni);
+  const zip = new ScrittoreZip();
+  const foto: MetaFoto[] = [];
+  for (let i = 0; i < idFoto.length; i++) {
+    avanzamento?.('Copia delle foto…', i / idFoto.length);
+    const f = await db.foto.get(idFoto[i]);
+    if (!f) continue; // eliminata in questo momento
+    const { origine, miniatura, ...resto } = f;
+    foto.push(resto);
+    await zip.aggiungi(`foto/${f.id}.jpg`, origine ?? blobOrigine(f));
+    await zip.aggiungi(`miniature/${f.id}.jpg`, miniatura);
+  }
+  avanzamento?.('Chiusura del pacchetto…', 1);
   const manifest: ManifestBackup = {
     app: 'sopralluoghi',
     versione: VERSIONE_BACKUP,
     esportatoIl: Date.now(),
     cartelle,
     progetti,
-    foto: foto.map(({ origine: _o, miniatura: _m, ...resto }) => resto),
+    foto,
     annotazioni: staccate.annotazioni,
     impostazioni: impostazioni ?? null,
     clienti,
@@ -163,18 +181,9 @@ export async function esportaBackup(avanzamento?: Avanzamento): Promise<Blob> {
     porte
   };
 
-  const zip = new JSZip();
-  zip.file('backup.json', JSON.stringify(manifest));
-  for (const f of foto) {
-    zip.file(`foto/${f.id}.jpg`, f.origine);
-    zip.file(`miniature/${f.id}.jpg`, f.miniatura);
-  }
-  for (const [nome, dati] of staccate.dettagli) zip.file(`dettagli/${nome}`, dati);
-  avanzamento?.('Compressione…', 0);
-  return zip.generateAsync(
-    { type: 'blob', compression: 'STORE' }, // i JPEG sono già compressi
-    (meta) => avanzamento?.('Compressione…', meta.percent / 100)
-  );
+  for (const [nome, dati] of staccate.dettagli) await zip.aggiungi(`dettagli/${nome}`, dati);
+  await zip.aggiungi('backup.json', JSON.stringify(manifest));
+  return zip.chiudi();
 }
 
 export interface EsitoRipristino {
@@ -185,9 +194,11 @@ export interface EsitoRipristino {
 }
 
 /**
- * Ripristino da file di backup. L'importazione avviene in un'unica
- * transazione (o tutto o niente) e unisce per id: rieseguirla è
- * idempotente e non crea duplicati.
+ * Ripristino da file di backup. Unisce per id: rieseguirlo non crea duplicati.
+ *
+ * Le foto entrano una alla volta, e per ultima, tutta insieme, la struttura
+ * che le tiene. Se qualcosa va storto a metà — quasi sempre lo spazio — le foto
+ * appena arrivate si tolgono: nell'archivio non resta un ripristino a pezzi.
  */
 export async function importaBackup(
   file: Blob,
@@ -195,18 +206,17 @@ export async function importaBackup(
   opzioni?: { preservaSessioneCloud?: boolean }
 ): Promise<EsitoRipristino> {
   avanzamento?.('Lettura file…');
-  let zip: JSZip;
+  let zip: LettoreZip;
   try {
-    zip = await JSZip.loadAsync(file);
+    zip = await apriZip(file);
   } catch {
     throw new Error('File non valido: non è un backup di Sopralluoghi.');
   }
-  const manifestFile = zip.file('backup.json');
-  if (!manifestFile) throw new Error('Backup incompleto: manca backup.json.');
+  if (!zip.ha('backup.json')) throw new Error('Backup incompleto: manca backup.json.');
 
   let manifest: ManifestBackup;
   try {
-    manifest = JSON.parse(await manifestFile.async('string'));
+    manifest = JSON.parse((await zip.testo('backup.json'))!);
   } catch {
     throw new Error('Backup danneggiato: manifest illeggibile.');
   }
@@ -219,24 +229,9 @@ export async function importaBackup(
     );
   }
 
-  avanzamento?.('Estrazione foto…', 0);
-  const totaleFoto = manifest.foto.length;
-  const fotoComplete: Foto[] = [];
-  for (let i = 0; i < totaleFoto; i++) {
-    const meta = manifest.foto[i];
-    const fOrig = zip.file(`foto/${meta.id}.jpg`);
-    const fMini = zip.file(`miniature/${meta.id}.jpg`);
-    if (!fOrig) throw new Error(`Backup incompleto: manca l'immagine della foto ${meta.id}.`);
-    const origine = await fOrig.async('arraybuffer');
-    const miniatura = fMini ? await fMini.async('arraybuffer') : origine.slice(0);
-    fotoComplete.push({
-      ...meta,
-      origine,
-      origineTipo: meta.origineTipo || 'image/jpeg',
-      miniatura,
-      miniaturaTipo: meta.miniaturaTipo || 'image/jpeg'
-    });
-    avanzamento?.('Estrazione foto…', totaleFoto ? (i + 1) / totaleFoto : 1);
+  // un pacchetto incompleto non si comincia nemmeno
+  for (const { id } of manifest.foto) {
+    if (!zip.ha(`foto/${id}.jpg`)) throw new Error(`Backup incompleto: manca l'immagine della foto ${id}.`);
   }
 
   // Durante la sincronizzazione automatica la sessione cloud locale (token,
@@ -249,17 +244,56 @@ export async function importaBackup(
   const cloudLocale: ConfigCloud | null = (await db.impostazioni.get('app'))?.cloud ?? null;
   const annotazioni = await riattaccaDettagli(
     manifest.annotazioni,
-    async (nome) => (await zip.file(`dettagli/${nome}`)?.async('arraybuffer')) ?? null,
+    (nome) => zip.leggi(`dettagli/${nome}`),
     (id) => db.annotazioni.get(id)
   );
 
-  avanzamento?.('Scrittura nel database…');
+  const cEranoGia = new Set(await db.foto.toCollection().primaryKeys());
+  const totale = manifest.foto.length;
+  try {
+    for (let i = 0; i < totale; i++) {
+      avanzamento?.('Ripristino delle foto…', i / totale);
+      const meta = manifest.foto[i];
+      const origine = (await zip.leggi(`foto/${meta.id}.jpg`))!;
+      await db.foto.put({
+        ...meta,
+        origine,
+        origineTipo: meta.origineTipo || 'image/jpeg',
+        miniatura: (await zip.leggi(`miniature/${meta.id}.jpg`)) ?? origine.slice(0),
+        miniaturaTipo: meta.miniaturaTipo || 'image/jpeg'
+      });
+    }
+    avanzamento?.('Scrittura nel database…', 1);
+    await scriviStruttura(manifest, annotazioni, (loro) =>
+      opzioni?.preservaSessioneCloud ? cloudLocale : (cloudLocale ?? loro)
+    );
+  } catch (e) {
+    await db.foto.bulkDelete(manifest.foto.map((f) => f.id).filter((id) => !cEranoGia.has(id)));
+    if (`${e}`.includes('Quota')) {
+      throw new Error('Spazio esaurito: su questo telefono il backup non ci sta. Libera spazio e riprova.');
+    }
+    throw e;
+  }
+
+  return {
+    cartelle: manifest.cartelle.length,
+    progetti: manifest.progetti.length,
+    foto: totale,
+    annotazioni: annotazioni.length
+  };
+}
+
+/** tutto quello che non è una foto, in una transazione sola */
+async function scriviStruttura(
+  manifest: ManifestBackup,
+  annotazioni: Annotazione[],
+  sessione: (delBackup: Impostazioni['cloud']) => Impostazioni['cloud']
+): Promise<void> {
   await db.transaction(
     'rw',
     [
       db.cartelle,
       db.progetti,
-      db.foto,
       db.annotazioni,
       db.impostazioni,
       db.clienti,
@@ -271,11 +305,9 @@ export async function importaBackup(
     async () => {
       await db.cartelle.bulkPut(manifest.cartelle);
       await db.progetti.bulkPut(manifest.progetti);
-      await db.foto.bulkPut(fotoComplete);
       await db.annotazioni.bulkPut(annotazioni);
       if (manifest.impostazioni) {
-        const cloud = opzioni?.preservaSessioneCloud ? cloudLocale : (cloudLocale ?? manifest.impostazioni.cloud);
-        await db.impostazioni.put({ ...manifest.impostazioni, cloud });
+        await db.impostazioni.put({ ...manifest.impostazioni, cloud: sessione(manifest.impostazioni.cloud) });
       }
       // presenti dalla versione 2 del backup
       if (manifest.clienti) await db.clienti.bulkPut(manifest.clienti);
@@ -288,13 +320,6 @@ export async function importaBackup(
       if (manifest.porte) await db.porte.bulkPut(manifest.porte);
     }
   );
-
-  return {
-    cartelle: manifest.cartelle.length,
-    progetti: manifest.progetti.length,
-    foto: fotoComplete.length,
-    annotazioni: annotazioni.length
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -382,6 +407,20 @@ async function daScrivere<T extends { id: string }>(
   });
 }
 
+/**
+ * Due cartelle spostate una dentro l'altra, ognuna su un dispositivo: unite,
+ * girano in tondo e dalla radice non ci si arriva più. Una torna fuori.
+ */
+async function apriAnelli(): Promise<void> {
+  const cartelle = await db.cartelle.toArray();
+  const { casa, madre } = alberatura(cartelle);
+  for (const c of cartelle) {
+    if (casa(c.parentId) !== madre(c.id)) {
+      await db.cartelle.update(c.id, { parentId: madre(c.id), modificataIl: Date.now() });
+    }
+  }
+}
+
 /** quando sono cambiate le annotazioni di una foto (nelle foto di prima: la foto) */
 export const dataAnnotazioni = (f: Pick<Foto, 'annotateIl' | 'modificataIl'>): number =>
   f.annotateIl ?? f.modificataIl;
@@ -393,6 +432,13 @@ export const dataAnnotazioni = (f: Pick<Foto, 'annotateIl' | 'modificataIl'>): n
  */
 export async function applicaMetadati(indice: IndiceArchivio): Promise<void> {
   const buttati = eliminati();
+  // Una foto o una porta lavorata altrove dopo che qui si è eliminato il suo
+  // sopralluogo torna; e il sopralluogo torna con lei. Senza, restava in
+  // archivio attaccata a un progetto che non c'è: nessuna schermata la mostrava.
+  const abitati = new Set<string>();
+  for (const f of indice.foto) if ((buttati.get(f.id) ?? -1) < f.modificataIl) abitati.add(f.progettoId);
+  for (const p of indice.porte ?? []) if ((buttati.get(p.id) ?? -1) < p.modificatoIl) abitati.add(p.progettoId);
+  const buttatiProgetti = new Map([...buttati].filter(([id]) => !abitati.has(id)));
   await db.transaction(
     'rw',
     [
@@ -409,7 +455,8 @@ export async function applicaMetadati(indice: IndiceArchivio): Promise<void> {
       const impLocale = await db.impostazioni.get('app');
       const modificato = (r: { modificatoIl: number }) => r.modificatoIl;
       await db.cartelle.bulkPut(await daScrivere(db.cartelle, indice.cartelle, (c) => c.modificataIl, buttati));
-      await db.progetti.bulkPut(await daScrivere(db.progetti, indice.progetti, modificato, buttati));
+      await apriAnelli();
+      await db.progetti.bulkPut(await daScrivere(db.progetti, indice.progetti, modificato, buttatiProgetti));
       await db.clienti.bulkPut(await daScrivere(db.clienti, indice.clienti, modificato, buttati));
       await db.preventivi.bulkPut(await daScrivere(db.preventivi, indice.preventivi, modificato, buttati));
       await db.nesting.bulkPut(await daScrivere(db.nesting, indice.nesting, modificato, buttati));

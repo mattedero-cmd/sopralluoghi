@@ -30,7 +30,7 @@ const nomeSettore = (g: number) => ESPOSIZIONI.find((x) => x.valore === settore(
 type EventoBussola = DeviceOrientationEvent & { webkitCompassHeading?: number };
 type ConPermesso = { requestPermission?: () => Promise<'granted' | 'denied'> };
 
-export function BussolaTelefono({ foto, onChiudi }: { foto: Foto; onChiudi: () => void }) {
+export function BussolaTelefono({ foto, onChiudi }: { foto: Pick<Foto, 'id'>; onChiudi: () => void }) {
   const [attiva, setAttiva] = useState(false);
   const [lettura, setLettura] = useState<Lettura | null>(null);
   const [misura, setMisura] = useState<'no' | 'in_corso'>('no');

@@ -610,6 +610,9 @@ export function AmbientePannelli({
   };
 
   const giuPuntatore = (e: React.PointerEvent) => {
+    // i pulsanti dello zoom stanno sopra il disegno: se il disegno si prende il
+    // puntatore, col mouse il clic non arriva più a loro
+    if ((e.target as Element).closest('button')) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const p = localePuntatore(e);
     puntatori.current.set(e.pointerId, p);

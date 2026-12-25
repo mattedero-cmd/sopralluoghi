@@ -29,9 +29,11 @@ import {
   stessiTeli,
   teliDelPreset
 } from '../utils/preset';
+import { alberatura } from '../utils/cartelle';
 import { dividiFamiglie, famiglieCopiate } from '../utils/famiglie';
 import { eCopiaEtichetta, famigliaDi } from '../geometry/nomenclatura';
 import { segnaEliminati } from './eliminati';
+import { fotoLeggere } from './fotoLeggere';
 import { blobMiniatura, blobOrigine } from '../utils/image';
 import { inizioSalvataggio, fineSalvataggio } from '../state/saveStatus';
 import { mostraToast } from '../state/toast';
@@ -128,27 +130,17 @@ export async function aggiornaCartella(
 
 export async function spostaCartella(id: ID, nuovoParentId: ID | null): Promise<void> {
   // Impedisce cicli: una cartella non può finire dentro sé stessa o un suo discendente
-  let cursore = nuovoParentId;
-  while (cursore !== null) {
-    if (cursore === id) throw new Error('Spostamento non valido: ciclo di cartelle');
-    const c = await db.cartelle.get(cursore);
-    cursore = c?.parentId ?? null;
+  if (nuovoParentId && (await idCartelleDiscendenti(id)).includes(nuovoParentId)) {
+    throw new Error('Spostamento non valido: ciclo di cartelle');
   }
   await scrivi('spostare la cartella', () =>
     db.cartelle.update(id, { parentId: nuovoParentId, modificataIl: ora() })
   );
 }
 
-/** Raccoglie ricorsivamente gli id di una cartella e di tutte le discendenti */
+/** Gli id di una cartella e di tutte quelle che ha dentro */
 async function idCartelleDiscendenti(id: ID): Promise<ID[]> {
-  const tutte: ID[] = [id];
-  let frontiera = [id];
-  while (frontiera.length > 0) {
-    const figlie = await db.cartelle.where('parentId').anyOf(frontiera).toArray();
-    frontiera = figlie.map((c) => c.id);
-    tutte.push(...frontiera);
-  }
-  return tutte;
+  return alberatura(await db.cartelle.toArray()).conDiscendenti(id);
 }
 
 /**
@@ -162,7 +154,7 @@ export async function eliminaCartella(id: ID): Promise<void> {
       'rw',
       [db.cartelle, db.progetti, db.foto, db.annotazioni, db.preventivi, db.nesting, db.disegni, db.porte],
       async () => {
-        const madre = (await db.cartelle.get(id))?.parentId ?? null;
+        const madre = alberatura(await db.cartelle.toArray()).madre(id);
         const cartelle = await idCartelleDiscendenti(id);
         const progetti = await db.progetti.where('cartellaId').anyOf(cartelle).primaryKeys();
         const foto = await db.foto.where('progettoId').anyOf(progetti).primaryKeys();
@@ -297,8 +289,7 @@ export async function eliminaSezione(progettoId: ID, sezioneId: ID): Promise<voi
       if (!p) return;
       const sezioni = (p.sezioni ?? []).filter((s) => s.id !== sezioneId);
       await db.progetti.update(progettoId, { sezioni, modificatoIl: ora() });
-      const foto = await db.foto.where('progettoId').equals(progettoId).toArray();
-      for (const f of foto) {
+      for (const f of await fotoLeggere(progettoId)) {
         if (f.sezioneId === sezioneId) {
           await db.foto.update(f.id, { sezioneId: undefined, modificataIl: ora() });
         }
@@ -535,8 +526,7 @@ export interface EsitoTrasloco {
 
 /** l'ordine da dare alla prossima foto di un progetto: in fondo alla fila */
 async function ordineInCoda(progettoId: ID): Promise<number> {
-  const foto = await db.foto.where('progettoId').equals(progettoId).toArray();
-  return foto.reduce((max, f) => Math.max(max, f.ordine + 1), 0);
+  return (await fotoLeggere(progettoId)).reduce((max, f) => Math.max(max, f.ordine + 1), 0);
 }
 
 /**
@@ -970,8 +960,7 @@ export async function aggiungiFoto(
     db.transaction('rw', [db.progetti, db.foto], async () => {
       const progetto = await db.progetti.get(progettoId);
       if (!progetto) throw new Error('Progetto non trovato: foto non salvata');
-      const esistenti = await db.foto.where('progettoId').equals(progettoId).toArray();
-      const ordine = esistenti.reduce((max, f) => Math.max(max, f.ordine), -1) + 1;
+      const ordine = await ordineInCoda(progettoId);
       const f: Foto = {
         ...dati,
         id: nuovoId(),
@@ -1195,7 +1184,11 @@ export async function eliminaFoto(id: ID): Promise<void> {
       await db.annotazioni.where('fotoId').equals(id).delete();
       // le foto di DETTAGLIO collegate a questa foto tornano autonome (non
       // vengono cancellate né lasciate orfane verso un id inesistente)
-      const collegate = await db.foto.filter((f) => f.dettaglioDi?.fotoId === id).toArray();
+      const collegate = await db.foto
+        .where('progettoId')
+        .equals(f0?.progettoId ?? '')
+        .filter((f) => f.dettaglioDi?.fotoId === id)
+        .toArray();
       for (const f of collegate) {
         const { dettaglioDi: _d, ...resto } = f;
         await db.foto.put({ ...resto, modificataIl: ora() });
@@ -1261,7 +1254,7 @@ export async function applicaPresetATutto(
   preset: PresetProgetto
 ): Promise<{ forme: number; abbondanze: number; teli: number }> {
   return scrivi('applicare il preset al sopralluogo', async () => {
-    const foto = await db.foto.where('progettoId').equals(progettoId).toArray();
+    const foto = await fotoLeggere(progettoId);
     let forme = 0;
     let abbondanze = 0;
     let teli = 0;
@@ -1549,12 +1542,25 @@ export async function statoStorage(): Promise<StatoStorage | null> {
  * ArrayBuffer. Su iOS/WebKit i Blob in IndexedDB possono diventare
  * illeggibili dopo il riavvio: ciò che è ancora leggibile viene
  * convertito; ciò che il browser ha già corrotto viene segnalato.
+ *
+ * Si guarda l'archivio UNA VOLTA SOLA, e una foto per volta: rileggerlo tutto
+ * a ogni avvio voleva dire aprire l'app portandosi in memoria ogni foto mai
+ * scattata, e con un archivio grande il telefono la chiudeva subito.
  */
+const FOTO_GUARDATE = 'sopralluoghi.fotoLegacyGuardate';
+
 export async function migraFotoLegacy(): Promise<void> {
   type FotoLegacy = Foto & { blobOriginale?: Blob };
-  const tutte = (await db.foto.toArray()) as FotoLegacy[];
+  try {
+    if (localStorage.getItem(FOTO_GUARDATE)) return;
+  } catch {
+    // niente localStorage: si riguarda, una foto per volta
+  }
+  const tutte = await db.foto.toCollection().primaryKeys();
   let irrecuperabili = 0;
-  for (const f of tutte) {
+  for (const id of tutte) {
+    const f = (await db.foto.get(id)) as FotoLegacy | undefined;
+    if (!f) continue;
     const vecchiaOrigine = f.blobOriginale;
     const vecchiaMiniatura = f.miniatura as unknown;
     if (vecchiaOrigine === undefined && !(vecchiaMiniatura instanceof Blob)) continue;
@@ -1588,6 +1594,11 @@ export async function migraFotoLegacy(): Promise<void> {
         })
         .catch(() => {});
     }
+  }
+  try {
+    localStorage.setItem(FOTO_GUARDATE, '1');
+  } catch {
+    // vedi sopra
   }
   if (irrecuperabili > 0) {
     mostraToast(
@@ -1986,16 +1997,17 @@ export async function salvaPorta(dati: {
 
 /** I collage delle foto del rilievo delle porte di un progetto, per porta. */
 export async function collagePorteProgetto(progettoId: ID): Promise<Map<ID, Foto>> {
-  const foto = await db.foto.where('progettoId').equals(progettoId).toArray();
-  const out = new Map<ID, Foto>();
-  for (const f of foto) if (f.collagePorta && !f.danneggiata) out.set(f.collagePorta.portaId, f);
-  return out;
+  const fogli = await db.foto
+    .where('progettoId')
+    .equals(progettoId)
+    .filter((f) => !!f.collagePorta && !f.danneggiata)
+    .toArray();
+  return new Map(fogli.map((f) => [f.collagePorta!.portaId, f]));
 }
 
 /** Il collage delle foto del rilievo di una porta (se è stato fatto). */
 export async function collageDellaPorta(porta: Pick<Porta, 'id' | 'progettoId'>): Promise<Foto | undefined> {
-  const foto = await db.foto.where('progettoId').equals(porta.progettoId).toArray();
-  return foto.find((f) => f.collagePorta?.portaId === porta.id);
+  return foglioDellaPorta(porta.id, porta.progettoId);
 }
 
 /**

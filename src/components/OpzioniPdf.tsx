@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
-import type { Foto } from '../db/types';
+import type { FotoInGriglia } from '../db/fotoLeggere';
 import type { OpzioniReport } from '../pdf/report';
 import { Modale, ImmagineBlob } from './comuni';
 import { Icona } from './Icona';
@@ -25,7 +25,7 @@ export function PannelloOpzioniPdf({
 }: {
   titolo: string;
   /** foto del progetto da poter selezionare; assente nel report di cartella */
-  foto?: Foto[];
+  foto?: FotoInGriglia[];
   /** rende una volta le immagini annotate (riusate per l'anteprima dal vivo) */
   preparaImmagini?: () => Promise<Record<string, string>>;
   /** compone il PDF vero usando le immagini già pronte (veloce) */

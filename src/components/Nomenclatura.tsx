@@ -36,7 +36,8 @@ import {
   etichetteFotoDelProgetto,
   percorsoDellaFoto
 } from '../geometry/nomenclatura';
-import type { Foto, Progetto } from '../db/types';
+import type { Progetto } from '../db/types';
+import { fotoInGriglia, type FotoInGriglia } from '../db/fotoLeggere';
 
 export function Nomenclatura({
   progetto,
@@ -47,19 +48,17 @@ export function Nomenclatura({
 }) {
   const foto = useLiveQuery(
     async () =>
-      (await db.foto.where('progettoId').equals(progetto.id).toArray())
-        .filter((f) => !f.ePianta)
-        .sort((a, b) => a.ordine - b.ordine),
+      (await fotoInGriglia(progetto.id)).filter((f) => !f.ePianta),
     [progetto.id]
   );
   const cartelle = useLiveQuery(() => db.cartelle.toArray(), []);
   /** quante forme quotate porta ogni foto: sono quelle che prendono il codice */
   const misure = useLiveQuery(async () => {
-    const lista = await db.foto.where('progettoId').equals(progetto.id).toArray();
+    const lista = await db.foto.where('progettoId').equals(progetto.id).primaryKeys();
     const conto = new Map<string, number>();
-    for (const f of lista) {
-      const ann = await db.annotazioni.where('fotoId').equals(f.id).toArray();
-      conto.set(f.id, ann.filter(eFormaEtichettabile).length);
+    for (const id of lista) {
+      const ann = await db.annotazioni.where('fotoId').equals(id).toArray();
+      conto.set(id, ann.filter(eFormaEtichettabile).length);
     }
     return conto;
   }, [progetto.id]);
@@ -78,23 +77,23 @@ export function Nomenclatura({
     cartelle ?? []
   );
 
-  const valore = (f: Foto) => bozza[f.id] ?? f.etichetta ?? '';
-  const scrivi = (f: Foto, t: string) => setBozza((b) => ({ ...b, [f.id]: t }));
-  const salva = (f: Foto) => {
+  const valore = (f: FotoInGriglia) => bozza[f.id] ?? f.etichetta ?? '';
+  const scrivi = (f: FotoInGriglia, t: string) => setBozza((b) => ({ ...b, [f.id]: t }));
+  const salva = (f: FotoInGriglia) => {
     const t = (bozza[f.id] ?? '').trim();
     if (bozza[f.id] === undefined || t === (f.etichetta ?? '')) return;
     void scriviEtichetteFoto([{ id: f.id, etichetta: t || undefined }]);
   };
 
   /** «2 misure · prima: 307.1», oppure che di misure non ce ne sono */
-  const quanteMisure = (f: Foto) => {
+  const quanteMisure = (f: FotoInGriglia) => {
     const n = misure?.get(f.id) ?? 0;
     if (n === 0) return 'nessuna misura';
     return `${n} ${n === 1 ? 'misura' : 'misure'} · prima: ${esempio(f)}`;
   };
 
   /** il codice che prenderebbe la prima misura di questa foto */
-  const esempio = (f: Foto) => {
+  const esempio = (f: FotoInGriglia) => {
     const et = (bozza[f.id] ?? f.etichetta ?? '').trim() || automatiche.get(f.id) || 'A';
     return codiceCompletoForma(
       percorsoDellaFoto(f, progetto, cartelle ?? []),
@@ -158,7 +157,7 @@ export function Nomenclatura({
    * l'ordine conta per le lettere.
    */
   const sezioni = [...(progetto.sezioni ?? [])].sort((a, b) => a.ordine - b.ordine);
-  const gruppi: Array<{ titolo: string | null; etichetta?: string; lista: Foto[] }> = [
+  const gruppi: Array<{ titolo: string | null; etichetta?: string; lista: FotoInGriglia[] }> = [
     ...sezioni.map((s) => ({
       titolo: s.nome,
       etichetta: s.etichetta,
@@ -167,7 +166,7 @@ export function Nomenclatura({
     { titolo: null, lista: foto.filter((f) => !sezioni.some((s) => s.id === f.sezioneId)) }
   ].filter((g) => g.lista.length > 0);
 
-  const sposta = async (gruppo: Foto[], i: number, verso: -1 | 1) => {
+  const sposta = async (gruppo: FotoInGriglia[], i: number, verso: -1 | 1) => {
     const j = i + verso;
     if (j < 0 || j >= gruppo.length) return;
     const nuovo = [...gruppo];

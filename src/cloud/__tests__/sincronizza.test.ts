@@ -208,10 +208,59 @@ describe('due telefoni', () => {
   });
 });
 
+describe('quello che torna si deve vedere', () => {
+  it('una foto misurata di là dopo che qui si è eliminato il progetto torna col suo progetto', async () => {
+    const { p, f } = await base();
+    const altra = await R.aggiungiFoto(p.id, foto());
+    await sincronizza();
+    const uno = await mettiDaParte();
+    await prendi(null);
+    await sincronizza();
+    const due = await mettiDaParte();
+    await prendi(uno);
+    await attendi();
+    await R.eliminaProgetto(p.id);
+    const unoSenza = await mettiDaParte();
+    await prendi(due);
+    await attendi();
+    await R.salvaAnnotazioniFoto(f.id, [vetro(f.id, 'q', 140, 210)]);
+    await sincronizza();
+    await prendi(unoSenza);
+    await sincronizza();
+    expect((await db.foto.toArray()).map((x) => x.id)).toEqual([f.id]);
+    expect(await misura('q')).toBe('140×210');
+    expect((await db.progetti.get(p.id))?.nome).toBe('Casa');
+    expect(await db.foto.get(altra.id)).toBeUndefined();
+  });
+
+  it('due cartelle spostate una dentro l’altra, ognuna su un telefono, restano raggiungibili', async () => {
+    const a = await R.creaCartella('A', null);
+    await attendi();
+    const b = await R.creaCartella('B', null);
+    await sincronizza();
+    const uno = await mettiDaParte();
+    await prendi(null);
+    await sincronizza();
+    await attendi();
+    await R.spostaCartella(a.id, b.id);
+    await sincronizza();
+    const due = await mettiDaParte();
+    await prendi(uno);
+    await attendi();
+    await R.spostaCartella(b.id, a.id);
+    await sincronizza();
+    const madri = async () => (await db.cartelle.orderBy('id').toArray()).map((c) => `${c.nome}<${c.parentId === a.id ? 'A' : c.parentId === b.id ? 'B' : '-'}`).sort();
+    expect(await madri()).toEqual(['A<-', 'B<A']);
+    await prendi(due);
+    await sincronizza();
+    expect(await madri()).toEqual(['A<-', 'B<A']);
+  });
+});
+
 describe('il backup su file', () => {
   it('la foto scattata dentro un dettaglio torna, e un backup vecchio non rovina quella buona', async () => {
     await base();
-    const file = (await (await esportaBackup()).arrayBuffer()) as never;
+    const file = await esportaBackup();
     await prendi(null);
     await importaBackup(file);
     expect(await misura('q')).toBe('100×200');
@@ -220,7 +269,7 @@ describe('il backup su file', () => {
 
   it('dopo il ripristino di un backup di ieri il cloud funziona ancora', async () => {
     await base();
-    const file = (await (await esportaBackup()).arrayBuffer()) as never;
+    const file = await esportaBackup();
     await sincronizza();
     await sincronizza();
     await importaBackup(file);

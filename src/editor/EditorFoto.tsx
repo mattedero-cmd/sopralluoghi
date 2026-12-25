@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
+import { fotoInGriglia } from '../db/fotoLeggere';
 import type {
   Annotazione,
   Callout,
@@ -530,10 +531,13 @@ function categoriaAnnotazione(a: Annotazione): CategoriaLayer {
 }
 
 export function EditorFoto({ fotoId }: { fotoId: string }) {
-  const foto = useLiveQuery(() => db.foto.get(fotoId), [fotoId]);
+  // null = non c'è più (eliminata altrove, o si è tornati indietro col gesto)
+  const letta = useLiveQuery(async () => (await db.foto.get(fotoId)) ?? null, [fotoId]);
+  const foto = letta ?? undefined;
   // foto del progetto: servono per l'etichetta identificativa di questa foto
+  // (senza le immagini: tenerle tutte in memoria chiudeva l'app sul telefono)
   const fotoProgetto = useLiveQuery(
-    () => (foto ? db.foto.where('progettoId').equals(foto.progettoId).toArray() : []),
+    () => (foto ? fotoInGriglia(foto.progettoId) : []),
     [foto?.progettoId]
   );
   // annotazioni di TUTTE le foto del progetto: per la numerazione condivisa
@@ -3796,10 +3800,12 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
    *  schizzo si ricalca su una geometria ben proporzionata. Se la pianta ha
    *  già uno schizzo (tracciato su tela vuota, non allineato alla foto) lo si
    *  azzera per ridisegnarlo sulla base reale — l'operazione è annullabile. */
-  const applicaSfondo = async (sorgente: Foto) => {
+  const applicaSfondo = async (sorgenteId: string) => {
     if (!foto) return;
     setPickerSfondo(false);
     try {
+      const sorgente = await db.foto.get(sorgenteId);
+      if (!sorgente) throw new Error('Questa foto non è più in archivio.');
       await impostaSfondoPianta(foto.id, sorgente);
       // ricarica subito lo sfondo (l'effetto che carica l'immagine è ancorato
       // all'id foto e non scatta al cambio di origine)
@@ -3930,8 +3936,13 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
           <button className="btn icona" onClick={() => history.back()}>
             ←
           </button>
-          <h1>{foto === null ? 'Foto non trovata' : 'Caricamento…'}</h1>
+          <h1>{letta === null ? 'Foto non trovata' : 'Caricamento…'}</h1>
         </header>
+        {letta === null && (
+          <main className="contenuto">
+            <p className="vuoto">Questa foto non è più in archivio.</p>
+          </main>
+        )}
       </div>
     );
   }
@@ -6041,7 +6052,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
           // niente piante, né la foto stessa, né foto danneggiate (origine vuota):
           // impostarne una svuoterebbe la pianta rendendola illeggibile
           const candidati = (fotoProgetto ?? []).filter(
-            (f) => !f.ePianta && f.id !== foto.id && !fotoIllegibile(f)
+            (f) => !f.ePianta && f.id !== foto.id && !f.danneggiata
           );
           const haSchizzo = (annotazioni?.length ?? 0) > 0;
           return (
@@ -6070,7 +6081,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
                       key={f.id}
                       className="cella-foto"
                       title={f.didascalia || 'Foto'}
-                      onClick={() => void applicaSfondo(f)}
+                      onClick={() => void applicaSfondo(f.id)}
                     >
                       <ImmagineBlob dati={f.miniatura} tipo={f.miniaturaTipo} alt={f.didascalia || 'Foto'} />
                     </button>

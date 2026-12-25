@@ -7,7 +7,7 @@ import { PreventivoPage } from './pages/PreventivoPage';
 import { NestingPage } from './pages/NestingPage';
 import { DisegnoPage } from './pages/DisegnoPage';
 import { EditorFoto } from './editor/EditorFoto';
-import { Toasts } from './components/comuni';
+import { CondivisionePronta, Toasts } from './components/comuni';
 import { PromemoriaSync } from './components/PromemoriaSync';
 
 export function App() {
@@ -31,6 +31,7 @@ export function App() {
       {rotta.nome === 'disegno' && <DisegnoPage id={rotta.id} key={rotta.id} />}
       {rotta.nome === 'impostazioni' && <ImpostazioniPage />}
       <PromemoriaSync />
+      <CondivisionePronta />
       <Toasts />
     </>
   );

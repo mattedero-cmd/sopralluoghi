@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
+import { fotoInGriglia, fotoLeggere, type FotoInGriglia } from '../db/fotoLeggere';
 import type {
   Annotazione,
   DisegnoSvg,
@@ -41,7 +42,7 @@ import { BussolaTelefono } from '../components/BussolaTelefono';
 import type { OpzioniReport } from '../pdf/report';
 import { SelettoreCliente } from './ClientiPage';
 import { SelettoreCartella } from './Archivio';
-import { fotoIllegibile, importaFoto } from '../utils/image';
+import { importaFoto } from '../utils/image';
 import { chiediFotocamera, Panoramica } from '../components/Panoramica';
 import { naviga } from '../router';
 import {
@@ -98,14 +99,10 @@ function raccontaTrasloco(e: EsitoTrasloco): string {
 }
 
 export function ProgettoPage({ id }: { id: string }) {
-  const progetto = useLiveQuery(() => db.progetti.get(id), [id]);
-  const foto = useLiveQuery(
-    async () => {
-      const lista = await db.foto.where('progettoId').equals(id).toArray();
-      return lista.sort((a, b) => a.ordine - b.ordine);
-    },
-    [id]
-  );
+  // null = non c'è più: senza dirlo, chi ci tornava col gesto trovava una
+  // pagina vuota e nessun pulsante per uscirne
+  const progetto = useLiveQuery(async () => (await db.progetti.get(id)) ?? null, [id]);
+  const foto = useLiveQuery(() => fotoInGriglia(id), [id]);
   /**
    * LE ANNOTAZIONI DI TUTTE LE FOTO, per disegnarle sulle anteprime.
    * Una query sola invece di una per foto, e viva: cambi una quota
@@ -241,14 +238,14 @@ export function ProgettoPage({ id }: { id: string }) {
   const [sezioneInModifica, setSezioneInModifica] = useState<Sezione | 'nuova' | null>(null);
   const [invioMedis, setInvioMedis] = useState(false);
   /** foto di cui si misura l'esposizione con la bussola del telefono */
-  const [bussolaFoto, setBussolaFoto] = useState<Foto | null>(null);
+  const [bussolaFoto, setBussolaFoto] = useState<FotoInGriglia | null>(null);
   /**
    * TRASLOCHI FRA PROGETTI. Si scelgono in due tempi: prima il progetto
    * d'arrivo, poi — se ne ha — la sezione dove posare le foto.
    */
-  const [fotoDaSpostare, setFotoDaSpostare] = useState<Foto | null>(null);
+  const [fotoDaSpostare, setFotoDaSpostare] = useState<FotoInGriglia | null>(null);
   const [sezioniArrivo, setSezioniArrivo] = useState<{
-    foto: Foto;
+    foto: FotoInGriglia;
     progetto: Progetto;
   } | null>(null);
   const [sezioneDaTraslocare, setSezioneDaTraslocare] = useState<{
@@ -257,7 +254,7 @@ export function ProgettoPage({ id }: { id: string }) {
     modo: 'sposta' | 'duplica';
   } | null>(null);
   /** foto da assegnare a una sezione (apre il selettore) */
-  const [assegnaFoto, setAssegnaFoto] = useState<Foto | null>(null);
+  const [assegnaFoto, setAssegnaFoto] = useState<FotoInGriglia | null>(null);
   const inputCamera = useRef<HTMLInputElement>(null);
   const inputGalleria = useRef<HTMLInputElement>(null);
   /** avanzamento del cucito: null = nessuna panoramica in corso */
@@ -298,18 +295,32 @@ export function ProgettoPage({ id }: { id: string }) {
   if (progetto === undefined || foto === undefined) {
     return <div className="app" />;
   }
-  if (progetto === null || !progetto) {
+  if (!progetto) {
     return (
-      <div className={`app${selezione ? ' con-selezione' : ''}`}>
+      <div className="app">
         <header className="barra">
-          <button className="btn icona" onClick={() => naviga({ nome: 'archivio', cartellaId: null })}>
-            ←
+          <button
+            className="btn icona"
+            aria-label="Indietro"
+            onClick={() => naviga({ nome: 'archivio', cartellaId: null })}
+          >
+            <Icona nome="indietro" />
           </button>
           <h1>Progetto non trovato</h1>
         </header>
+        <main className="contenuto">
+          <p className="vuoto">Questo sopralluogo non è più in archivio.</p>
+        </main>
       </div>
     );
   }
+
+  /** la foto intera, coi suoi pixel: si legge quando serve disegnarla o mandarla via */
+  const fotoIntera = async (f: FotoInGriglia): Promise<Foto> => {
+    const intera = await db.foto.get(f.id);
+    if (!intera) throw new Error('Questa foto non è più in archivio.');
+    return intera;
+  };
 
   /**
    * PANORAMICA: la foto finita arriva dal suo ambiente — fotocamera, scelta
@@ -472,7 +483,7 @@ export function ProgettoPage({ id }: { id: string }) {
     return { importate, oscurati, senzaRilevamento };
   };
 
-  const apriMenuFoto = (f: Foto, e: React.MouseEvent) => {
+  const apriMenuFoto = (f: FotoInGriglia, e: React.MouseEvent) => {
     e.stopPropagation();
     setMenu({
       pos: { x: e.clientX, y: e.clientY },
@@ -481,7 +492,7 @@ export function ProgettoPage({ id }: { id: string }) {
           testo: 'Condividi con le quote',
           icona: 'righello',
           onClick: async () => {
-            if (fotoIllegibile(f)) {
+            if (f.danneggiata) {
               mostraToast(
                 'errore',
                 'Questa foto è stata danneggiata dal browser in una versione precedente e non è recuperabile.'
@@ -492,7 +503,7 @@ export function ProgettoPage({ id }: { id: string }) {
               const annotazioni = await db.annotazioni.where('fotoId').equals(f.id).toArray();
               // numerazione del progetto, così la foto esportata mostra i codici
               // aggiornati (A1, A1.1…) e non le vecchie etichette numeriche
-              const fotoProgetto = await db.foto.where('progettoId').equals(f.progettoId).toArray();
+              const fotoProgetto = await fotoLeggere(f.progettoId);
               const annProgetto = await db.annotazioni
                 .where('fotoId')
                 .anyOf(fotoProgetto.map((x) => x.id))
@@ -504,7 +515,7 @@ export function ProgettoPage({ id }: { id: string }) {
                 annProgetto
               );
               const blob = await renderFotoAnnotata(
-                f,
+                await fotoIntera(f),
                 annotazioni,
                 'image/jpeg',
                 0.92,
@@ -527,13 +538,13 @@ export function ProgettoPage({ id }: { id: string }) {
           testo: 'Condividi solo la foto',
           icona: 'immagine',
           onClick: async () => {
-            if (fotoIllegibile(f)) {
+            if (f.danneggiata) {
               mostraToast('errore', 'Questa foto non è leggibile: impossibile condividerla.');
               return;
             }
             try {
               const { renderFotoPulita } = await import('../render/renderAnnotata');
-              const blob = await renderFotoPulita(f);
+              const blob = await renderFotoPulita(await fotoIntera(f));
               await condividiOScarica(
                 blob,
                 nomeFileSicuro(f.didascalia || progetto.nome, 'jpg'),
@@ -551,12 +562,12 @@ export function ProgettoPage({ id }: { id: string }) {
                 testo: 'Crea pianta da questa foto',
                 icona: 'rettangolo' as const,
                 onClick: async () => {
-                  if (fotoIllegibile(f)) {
+                  if (f.danneggiata) {
                     mostraToast('errore', 'Questa foto non è leggibile: impossibile usarla come base.');
                     return;
                   }
                   try {
-                    const p = await creaPiantaDaFoto(f.progettoId, f);
+                    const p = await creaPiantaDaFoto(f.progettoId, await fotoIntera(f));
                     naviga({ nome: 'foto', id: p.id });
                   } catch (e) {
                     mostraToast('errore', e instanceof Error ? e.message : 'Pianta non creata.');
@@ -843,8 +854,21 @@ export function ProgettoPage({ id }: { id: string }) {
         mostraToast('errore', esito.errore);
         return;
       }
-      mostraToast('successo', esito.creato ? 'Progetto creato in Medis.' : 'Progetto aggiornato in Medis.');
-      if (esito.link && window.confirm('Aprire il progetto in Medis?')) window.open(esito.link, '_blank', 'noopener');
+      const fatto = esito.creato ? 'Progetto creato in Medis.' : 'Progetto aggiornato in Medis.';
+      const { link } = esito;
+      if (!link) {
+        mostraToast('successo', fatto);
+        return;
+      }
+      // si apre dal pulsante, non da qui: dopo l'attesa dell'invio il telefono
+      // non crede più che l'abbia chiesto un dito, e blocca la finestra
+      setConferma({
+        titolo: fatto,
+        messaggio: 'Vuoi aprirlo in Medis?',
+        testoConferma: 'Apri in Medis',
+        innocua: true,
+        onConferma: () => void window.open(link, '_blank', 'noopener')
+      });
     } catch (e) {
       mostraToast('errore', e instanceof Error ? e.message : 'Invio a Medis non riuscito.');
     } finally {
@@ -864,10 +888,11 @@ export function ProgettoPage({ id }: { id: string }) {
         (sid === null ? !f.sezioneId || !idsSezioni.has(f.sezioneId) : f.sezioneId === sid)
     );
 
-  const nuovaPianta = async () => {
-    const p = await creaPianta(progetto.id);
-    naviga({ nome: 'foto', id: p.id });
-  };
+  const nuovaPianta = () =>
+    unaVolta('nuova-pianta', async () => {
+      const p = await creaPianta(progetto.id);
+      naviga({ nome: 'foto', id: p.id });
+    });
 
   /** importa foto direttamente in una sezione (null = nessuna sezione) */
   const aggiungiA = (sid: string | null, fonte: 'camera' | 'galleria') => {
@@ -909,7 +934,7 @@ export function ProgettoPage({ id }: { id: string }) {
   };
 
   /** porta una foto in un altro sopralluogo e lo dice com'è andata */
-  const traslocaFoto = async (f: Foto, arrivo: Progetto, sezioneId: string | null) => {
+  const traslocaFoto = async (f: FotoInGriglia, arrivo: Progetto, sezioneId: string | null) => {
     try {
       const esito = await spostaFotoInProgetto(f.id, arrivo.id, sezioneId);
       mostraToast(
@@ -988,7 +1013,7 @@ export function ProgettoPage({ id }: { id: string }) {
 
   /** l'esposizione si dice foto per foto (scelta di Matteo, dicembre 2026): un tocco sulla bussola */
   const conMedis = !!leggiCollegamento();
-  const apriMenuEsposizione = (f: Foto, e: React.MouseEvent) => {
+  const apriMenuEsposizione = (f: FotoInGriglia, e: React.MouseEvent) => {
     e.stopPropagation();
     setMenu({
       pos: { x: e.clientX, y: e.clientY },
@@ -1014,7 +1039,7 @@ export function ProgettoPage({ id }: { id: string }) {
     });
   };
 
-  const grigliaFoto = (lista: Foto[]) => (
+  const grigliaFoto = (lista: FotoInGriglia[]) => (
     <div className="griglia-foto">
       {lista.map((f) => (
         <button
@@ -1260,6 +1285,9 @@ export function ProgettoPage({ id }: { id: string }) {
               const e = await salvaFoto([blob], true);
               contoScatti.current.oscurati += e.oscurati;
               contoScatti.current.senzaRilevamento += e.senzaRilevamento;
+              // non entrata (spazio finito): il mirino la conta fra le perse,
+              // e alla fine non dice «salvata» di una foto che non c'è
+              if (e.importate === 0) throw new Error('foto non salvata');
             }}
             onChiudi={(quante) => {
               setScattoAperto(null);
@@ -1832,24 +1860,3 @@ function FormDatiProgetto({ progetto, onChiudi }: { progetto: Progetto; onChiudi
     </Modale>
   );
 }
-
-/** Hook usato anche dall'editor: elenco foto del progetto per la navigazione */
-export function useFotoProgetto(progettoId: string | undefined) {
-  const [lista, setLista] = useState<Foto[]>([]);
-  useEffect(() => {
-    if (!progettoId) return;
-    let attivo = true;
-    db.foto
-      .where('progettoId')
-      .equals(progettoId)
-      .toArray()
-      .then((f) => {
-        if (attivo) setLista(f.sort((a, b) => a.ordine - b.ordine));
-      });
-    return () => {
-      attivo = false;
-    };
-  }, [progettoId]);
-  return lista;
-}
-

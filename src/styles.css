@@ -2325,8 +2325,12 @@ h2 {
   -webkit-backdrop-filter: saturate(180%) blur(20px);
   border: 1px solid color-mix(in srgb, var(--bordo) 80%, transparent);
   border-radius: 14px;
-  overflow: hidden;
+  overflow: hidden auto;
   min-width: 236px;
+  max-width: calc(100vw - 20px);
+  /* più voci dello schermo (telefono in orizzontale): si scorre */
+  max-height: calc(100vh - 20px);
+  max-height: calc(100dvh - 20px);
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
   animation: modale-fade 0.16s ease;
 }

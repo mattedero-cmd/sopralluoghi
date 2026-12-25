@@ -14,7 +14,8 @@ import { essenzeDaPezzi, migraDocumento, type DocumentoNesting } from '../utils/
 import { pdfMake } from './engine';
 import type { Content, TDocumentDefinitions } from 'pdfmake/interfaces';
 import { db } from '../db/db';
-import type { Annotazione, Cartella, Foto, Progetto, Punto, Quota, QuotaPoligono, StatoMisura } from '../db/types';
+import type { Annotazione, Cartella, Progetto, Punto, Quota, QuotaPoligono, StatoMisura } from '../db/types';
+import { fotoLeggere, type FotoLeggera } from '../db/fotoLeggere';
 import { abbondanzaTotale, segmentiPoligono, segmentoELato } from '../db/types';
 import { abbondanzaDelLato, diagonaliRomboTaglio } from '../geometry/abbondanze';
 import { nomeFormaPoligono, simboliPoligono, versiSegmento } from '../geometry/primitive';
@@ -41,6 +42,7 @@ import { leggiImpostazioni } from '../db/repository';
 import { rigaMisuraForma, rigaMisuraTecnica } from './righeTecniche';
 import { renderFotoAnnotata } from '../render/renderAnnotata';
 import { caricaImmagine, fotoIllegibile } from '../utils/image';
+import { alberatura } from '../utils/cartelle';
 import { calcolaCatene, sommaCatenaInUnita } from '../geometry/catene';
 import {
   angoliTriangolo,
@@ -132,7 +134,7 @@ interface ContestoGlobale {
   /** percorso (cartelle + progetto) di ogni foto */
   percorsoFoto: Map<string, string[]>;
   /** originale (misura vera) di ogni famiglia, con la sua foto (per area/scala) */
-  originaleFamiglia: Map<string, { forma: Annotazione; foto: Foto }>;
+  originaleFamiglia: Map<string, { forma: Annotazione; foto: FotoLeggera }>;
   /** tutti i membri (originale + copie) di ogni famiglia */
   membriFamiglia: Map<string, Annotazione[]>;
   /** la famiglia di ogni forma, dentro il suo progetto (vedi `chiaviFamiglia`) */
@@ -149,7 +151,8 @@ interface ContestoGlobale {
 
 async function caricaContestoGlobale(): Promise<ContestoGlobale> {
   const [foto, ann, progetti, cartelle] = await Promise.all([
-    db.foto.toArray(),
+    // di tutto l'archivio servono i nomi e la calibrazione, non le immagini
+    fotoLeggere(),
     db.annotazioni.toArray(),
     db.progetti.toArray(),
     db.cartelle.toArray()
@@ -184,7 +187,7 @@ async function caricaContestoGlobale(): Promise<ContestoGlobale> {
     if (!membriFamiglia.has(k)) membriFamiglia.set(k, []);
     membriFamiglia.get(k)!.push(a);
   }
-  const originaleFamiglia = new Map<string, { forma: Annotazione; foto: Foto }>();
+  const originaleFamiglia = new Map<string, { forma: Annotazione; foto: FotoLeggera }>();
   for (const [k, membri] of membriFamiglia) {
     const orig = membri.find((m) => !eCopiaEtichetta(m)) ?? membri[0];
     const f = fotoDi.get(orig.fotoId);
@@ -249,16 +252,34 @@ function codiciCopie(ctx: ContestoGlobale, famKey: string, fotoId: string, perco
  *  veloce (la qualità piena resta nel PDF finale, che non usa questa cache). */
 const LATO_ANTEPRIMA = 900;
 
+/** le foto di un progetto che si possono stampare, in ordine: le danneggiate si saltano */
+async function fotoLeggibili(progettoId: string): Promise<FotoLeggera[]> {
+  return (await fotoLeggere(progettoId))
+    .filter((f) => !f.danneggiata)
+    .sort((a, b) => a.ordine - b.ordine);
+}
+
+/** disegna una foto con le sue quote: l'originale si legge adesso, e poi si lascia andare */
+async function immagineAnnotata(
+  fotoId: string,
+  annotazioni: Annotazione[],
+  ctx: ContestoGlobale,
+  qualita: number,
+  latoMax: number
+): Promise<string> {
+  const f = await db.foto.get(fotoId);
+  if (!f) throw new Error('Una foto è stata eliminata mentre si preparava il documento: riprova.');
+  const blob = await renderFotoAnnotata(f, annotazioni, 'image/jpeg', qualita, (a) => codiceLocaleCtx(ctx, a));
+  return blobInDataUrlRidotto(blob, latoMax);
+}
+
 export async function preparaImmaginiProgetto(progettoId: string): Promise<Record<string, string>> {
-  const fotoList = (await db.foto.where('progettoId').equals(progettoId).toArray()).filter(
-    (f) => !fotoIllegibile(f)
-  );
+  const fotoList = await fotoLeggibili(progettoId);
   const ctx = await caricaContestoGlobale();
   const out: Record<string, string> = {};
   for (const f of fotoList) {
     const ann = await db.annotazioni.where('fotoId').equals(f.id).toArray();
-    const blob = await renderFotoAnnotata(f, ann, 'image/jpeg', 0.85, (a) => codiceLocaleCtx(ctx, a));
-    out[`foto_${f.id}`] = await blobInDataUrlRidotto(blob, LATO_ANTEPRIMA);
+    out[`foto_${f.id}`] = await immagineAnnotata(f.id, ann, ctx, 0.85, LATO_ANTEPRIMA);
   }
   return out;
 }
@@ -266,18 +287,17 @@ export async function preparaImmaginiProgetto(progettoId: string): Promise<Recor
 /** Come sopra, ma per tutte le foto dell'albero di una cartella (per l'anteprima) */
 export async function preparaImmaginiCartella(cartellaId: string): Promise<Record<string, string>> {
   const [tutteCartelle, tuttiProgetti] = await Promise.all([db.cartelle.toArray(), db.progetti.toArray()]);
+  const { madre } = alberatura(tutteCartelle);
   const ctx = await caricaContestoGlobale();
   const out: Record<string, string> = {};
   const visita = async (id: string) => {
     for (const p of tuttiProgetti.filter((x) => x.cartellaId === id)) {
-      const lista = (await db.foto.where('progettoId').equals(p.id).toArray()).filter((f) => !fotoIllegibile(f));
-      for (const f of lista) {
+      for (const f of await fotoLeggibili(p.id)) {
         const ann = await db.annotazioni.where('fotoId').equals(f.id).toArray();
-        const blob = await renderFotoAnnotata(f, ann, 'image/jpeg', 0.85, (a) => codiceLocaleCtx(ctx, a));
-        out[`foto_${f.id}`] = await blobInDataUrlRidotto(blob, LATO_ANTEPRIMA);
+        out[`foto_${f.id}`] = await immagineAnnotata(f.id, ann, ctx, 0.85, LATO_ANTEPRIMA);
       }
     }
-    for (const c of tutteCartelle.filter((x) => x.parentId === id)) await visita(c.id);
+    for (const c of tutteCartelle.filter((x) => madre(x.id) === id)) await visita(c.id);
   };
   await visita(cartellaId);
   return out;
@@ -294,10 +314,9 @@ export async function generaReportPdf(
   const BLU = impostazioni.pdf.colore || '#1a4f8b';
   // le foto danneggiate (contenuto perso dal browser) non possono
   // comparire nel report: vengono saltate, il resto del PDF si genera
-  const fotoList = (await db.foto.where('progettoId').equals(progetto.id).toArray())
-    .filter((f) => !fotoIllegibile(f))
-    .filter((f) => opzioni.fotoIds === null || opzioni.fotoIds.includes(f.id))
-    .sort((a, b) => a.ordine - b.ordine);
+  const fotoList = (await fotoLeggibili(progetto.id)).filter(
+    (f) => opzioni.fotoIds === null || opzioni.fotoIds.includes(f.id)
+  );
   const annotazioniPerFoto = new Map<string, Annotazione[]>();
   for (const f of fotoList) {
     annotazioniPerFoto.set(f.id, await db.annotazioni.where('fotoId').equals(f.id).toArray());
@@ -318,10 +337,7 @@ export async function generaReportPdf(
       continue;
     }
     avanzamento?.(`Preparazione immagine ${i + 1} di ${fotoList.length}…`);
-    const blob = await renderFotoAnnotata(f, annotazioniPerFoto.get(f.id) ?? [], 'image/jpeg', 0.92, (a) =>
-      codiceLocaleCtx(ctx, a)
-    );
-    immagini[key] = await blobInDataUrlRidotto(blob, LATO_MAX_PDF);
+    immagini[key] = await immagineAnnotata(f.id, annotazioniPerFoto.get(f.id) ?? [], ctx, 0.92, LATO_MAX_PDF);
   }
 
   avanzamento?.('Composizione del documento…');
@@ -376,11 +392,11 @@ export async function generaReportPdf(
       contenuto.push(...grigliaContatti(g.foto, opzioni, impostazioni.pdf));
     });
   } else {
-  const rankSez = (f: Foto) => {
+  const rankSez = (f: FotoLeggera) => {
     const i = sezioni.findIndex((s) => s.id === f.sezioneId);
     return i < 0 ? 1e9 : i;
   };
-  const dettagliDi = new Map<string, Foto[]>();
+  const dettagliDi = new Map<string, FotoLeggera[]>();
   for (const ph of fotoList) {
     if (ph.dettaglioDi) {
       const arr = dettagliDi.get(ph.dettaglioDi.fotoId) ?? [];
@@ -399,7 +415,7 @@ export async function generaReportPdf(
   let sezPrec: string | null | undefined = ' ';
   let indice = 0;
   // blocco di una foto di dettaglio: titolo "Dettaglio X" in cima a una pagina
-  const bloccoDettaglio = (dett: Foto) => {
+  const bloccoDettaglio = (dett: FotoLeggera) => {
     const annD = annotazioniPerFoto.get(dett.id) ?? [];
     const percD = ctx.percorsoFoto.get(dett.id) ?? percorso;
     const lettera = dett.dettaglioDi?.lettera ?? '';
@@ -604,22 +620,21 @@ export async function generaReportCartella(
   const radice = tutteCartelle.find((c) => c.id === cartellaId);
   if (!radice) throw new Error('Cartella non trovata.');
 
+  const { madre } = alberatura(tutteCartelle);
   const figlie = (id: string) =>
-    tutteCartelle.filter((c) => c.parentId === id).sort((a, b) => a.nome.localeCompare(b.nome));
+    tutteCartelle.filter((c) => madre(c.id) === id).sort((a, b) => a.nome.localeCompare(b.nome));
   const progettiIn = (id: string) =>
     tuttiProgetti.filter((p) => p.cartellaId === id).sort((a, b) => a.nome.localeCompare(b.nome));
 
   // numerazione/misure coerenti su tutto l'archivio (richiami tra cartelle)
   const ctx = await caricaContestoGlobale();
 
-  const fotoPerProgetto = new Map<string, Foto[]>();
+  const fotoPerProgetto = new Map<string, FotoLeggera[]>();
   const annotPerFoto = new Map<string, Annotazione[]>();
-  const tutteFoto: Foto[] = [];
+  const tutteFoto: FotoLeggera[] = [];
 
   const caricaProgetto = async (p: Progetto) => {
-    const lista = (await db.foto.where('progettoId').equals(p.id).toArray())
-      .filter((f) => !fotoIllegibile(f))
-      .sort((a, b) => a.ordine - b.ordine);
+    const lista = await fotoLeggibili(p.id);
     fotoPerProgetto.set(p.id, lista);
     for (const f of lista) {
       annotPerFoto.set(f.id, await db.annotazioni.where('fotoId').equals(f.id).toArray());
@@ -646,10 +661,7 @@ export async function generaReportCartella(
       continue;
     }
     avanzamento?.(`Preparazione immagine ${i + 1} di ${tutteFoto.length}…`);
-    const blob = await renderFotoAnnotata(f, annotPerFoto.get(f.id) ?? [], 'image/jpeg', 0.92, (a) =>
-      codiceLocaleCtx(ctx, a)
-    );
-    immagini[key] = await blobInDataUrlRidotto(blob, LATO_MAX_PDF);
+    immagini[key] = await immagineAnnotata(f.id, annotPerFoto.get(f.id) ?? [], ctx, 0.92, LATO_MAX_PDF);
   }
 
   avanzamento?.('Composizione del documento…');
@@ -673,12 +685,12 @@ export async function generaReportCartella(
         }
         continue;
       }
-      const rankSez = (f: Foto) => {
+      const rankSez = (f: FotoLeggera) => {
         const i = sezioni.findIndex((s) => s.id === f.sezioneId);
         return i < 0 ? 1e9 : i;
       };
       // foto di dettaglio raggruppate per principale (come nel report di progetto)
-      const dettagliDi = new Map<string, Foto[]>();
+      const dettagliDi = new Map<string, FotoLeggera[]>();
       for (const ph of lista) {
         if (ph.dettaglioDi) {
           const arr = dettagliDi.get(ph.dettaglioDi.fotoId) ?? [];
@@ -692,7 +704,7 @@ export async function generaReportCartella(
             confrontaEtichetta(a.dettaglioDi!.lettera, b.dettaglioDi!.lettera) || a.ordine - b.ordine
         );
       }
-      const bloccoDett = (dett: Foto) => {
+      const bloccoDett = (dett: FotoLeggera) => {
         const lettera = dett.dettaglioDi?.lettera ?? '';
         const nome =
           dett.didascalia && dett.didascalia !== `Dettaglio ${lettera}`
@@ -921,7 +933,7 @@ function dettaglioAbb(
 
 /** Misure (lati, taglio, perimetro, angoli, area) di un poligono, dalla forma
  *  ORIGINALE: condivise da tutte le istanze della famiglia (fonte unica). */
-function dettaglioPoligono(formaMis: QuotaPoligono, fotoMis: Foto): Partial<RigaMisura> {
+function dettaglioPoligono(formaMis: QuotaPoligono, fotoMis: FotoLeggera): Partial<RigaMisura> {
   const n = (v: number | null) => (v === null ? '?' : formattaNumero(v, formaMis.unita));
   const simboli = simboliPoligono(formaMis);
   const segs = segmentiPoligono(formaMis);
@@ -1011,7 +1023,7 @@ function dettaglioPoligono(formaMis: QuotaPoligono, fotoMis: Foto): Partial<Riga
  */
 function righeMisureFoto(
   annotazioni: Annotazione[],
-  foto: Foto,
+  foto: FotoLeggera,
   ctx: ContestoGlobale,
   percorso: string[] = [],
   modo: 'perFoto' | 'aggregato' = 'aggregato'
@@ -1274,16 +1286,16 @@ function cellaSuperficie(m: RigaMisura): Content {
 
 /** Raggruppa le foto per SEZIONE del progetto, in ordine, con il titolo pronto */
 function raggruppaPerSezione(
-  fotoList: Foto[],
+  fotoList: FotoLeggera[],
   sezioni: { id: string; nome: string; etichetta?: string; ordine: number }[]
-): { titolo?: string; foto: Foto[] }[] {
+): { titolo?: string; foto: FotoLeggera[] }[] {
   const ordinate = [...sezioni].sort((a, b) => a.ordine - b.ordine);
-  const rank = (f: Foto) => {
+  const rank = (f: FotoLeggera) => {
     const i = ordinate.findIndex((s) => s.id === f.sezioneId);
     return i < 0 ? 1e9 : i;
   };
   const ordinata = [...fotoList].sort((a, b) => rank(a) - rank(b) || a.ordine - b.ordine);
-  const gruppi: { sid: string | null; titolo?: string; foto: Foto[] }[] = [];
+  const gruppi: { sid: string | null; titolo?: string; foto: FotoLeggera[] }[] = [];
   for (const f of ordinata) {
     const sid = f.sezioneId && ordinate.some((s) => s.id === f.sezioneId) ? f.sezioneId : null;
     let cur = gruppi[gruppi.length - 1];
@@ -1308,7 +1320,7 @@ function raggruppaPerSezione(
  * sotto le foto (le misure restano nel riepilogo/distinta finali).
  */
 function grigliaContatti(
-  fotoSezione: Foto[],
+  fotoSezione: FotoLeggera[],
   opzioni: OpzioniReport,
   pdfImp: { mostraDataScatto: boolean }
 ): Content[] {
@@ -1352,7 +1364,7 @@ function grigliaContatti(
 }
 
 function sezioneFoto(
-  f: Foto,
+  f: FotoLeggera,
   indice: number,
   annotazioni: Annotazione[],
   opzioni: OpzioniReport,
@@ -1517,10 +1529,10 @@ function sezioneFoto(
 }
 
 /** per ogni foto: il contesto di numerazione e il percorso di etichette */
-type InfoFoto = (f: Foto) => { ctx: ContestoGlobale; percorso: string[] };
+type InfoFoto = (f: FotoLeggera) => { ctx: ContestoGlobale; percorso: string[] };
 
 function tabellaRiassuntiva(
-  fotoList: Foto[],
+  fotoList: FotoLeggera[],
   annotazioniPerFoto: Map<string, Annotazione[]>,
   info: InfoFoto
 ): Content[] {
@@ -1659,7 +1671,7 @@ function tabellaRiassuntiva(
  * superficie. In coda i totali: numero pezzi e superficie complessiva.
  */
 function distintaTaglio(
-  fotoList: Foto[],
+  fotoList: FotoLeggera[],
   annotazioniPerFoto: Map<string, Annotazione[]>,
   info: InfoFoto
 ): Content[] {
@@ -1810,9 +1822,7 @@ async function blobInDataUrlRidotto(blob: Blob, latoMax: number): Promise<string
 export async function pezziDaProgetto(progettoId: string): Promise<PezzoDaMisura[]> {
   const progetto = await db.progetti.get(progettoId);
   if (!progetto) return [];
-  const foto = (await db.foto.where('progettoId').equals(progettoId).toArray()).sort(
-    (a, b) => a.ordine - b.ordine
-  );
+  const foto = (await fotoLeggere(progettoId)).sort((a, b) => a.ordine - b.ordine);
   if (foto.length === 0) return [];
   const cartelle = await db.cartelle.toArray();
   const percorsoBase = percorsoEtichette(progetto, cartelle);

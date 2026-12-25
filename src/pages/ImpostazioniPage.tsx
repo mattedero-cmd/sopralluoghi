@@ -28,6 +28,7 @@ import { mostraToast } from '../state/toast';
 import { formattaByte } from '../utils/format';
 import { scaricaBlob } from '../utils/share';
 import { aggiornaApp } from '../utils/aggiornaApp';
+import { mantieniSchermoAcceso } from '../utils/schermo';
 
 export function ImpostazioniPage() {
   const [imp, setImp] = useState<Impostazioni | null>(null);
@@ -54,6 +55,7 @@ export function ImpostazioniPage() {
 
   const backup = async () => {
     setOperazione('Preparazione backup…');
+    const rilasciaSchermo = mantieniSchermoAcceso();
     try {
       const blob = await esportaBackup(setOperazione);
       const data = new Date().toISOString().slice(0, 10);
@@ -62,6 +64,7 @@ export function ImpostazioniPage() {
     } catch (e) {
       mostraToast('errore', e instanceof Error ? e.message : 'Backup non riuscito.');
     } finally {
+      rilasciaSchermo();
       setOperazione(null);
     }
   };
@@ -76,6 +79,8 @@ export function ImpostazioniPage() {
       return;
     }
     setOperazione('Ripristino in corso…');
+    // a schermo spento il telefono ferma l'app, e il ripristino con lei
+    const rilasciaSchermo = mantieniSchermoAcceso();
     try {
       const esito = await importaBackup(file, setOperazione);
       mostraToast(
@@ -86,6 +91,7 @@ export function ImpostazioniPage() {
     } catch (e) {
       mostraToast('errore', e instanceof Error ? e.message : 'Ripristino non riuscito.');
     } finally {
+      rilasciaSchermo();
       setOperazione(null);
       if (inputRestore.current) inputRestore.current.value = '';
     }

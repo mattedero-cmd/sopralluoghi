@@ -1,7 +1,8 @@
-import JSZip from 'jszip';
 import { db } from '../db/db';
+import { fotoLeggere, type FotoLeggera } from '../db/fotoLeggere';
 import type { Cartella, Foto, Progetto } from '../db/types';
-import { blobOrigine, canvasInBlob, caricaImmagine, fotoIllegibile } from './image';
+import { blobOrigine, canvasInBlob, caricaImmagine } from './image';
+import { ScrittoreZip } from './zip';
 import { haCensure, immagineCensurata } from './censura';
 import { etichetteFotoDelProgetto, etichettaFoto } from '../geometry/nomenclatura';
 import {
@@ -12,6 +13,7 @@ import {
   type OpzioniReport
 } from '../pdf/report';
 import { nomeFileSicuro } from './share';
+import { alberatura } from './cartelle';
 
 /**
  * Esportazione ZIP: PDF di riepilogo + foto ORIGINALI (pulite, senza quote né
@@ -34,9 +36,9 @@ function segmentoSicuro(nome: string, fallback: string): string {
 }
 
 /** Foto leggibili di un progetto, in ordine */
-async function fotoDiProgetto(progettoId: string): Promise<Foto[]> {
-  return (await db.foto.where('progettoId').equals(progettoId).toArray())
-    .filter((f) => !fotoIllegibile(f))
+async function fotoDiProgetto(progettoId: string): Promise<FotoLeggera[]> {
+  return (await fotoLeggere(progettoId))
+    .filter((f) => !f.danneggiata)
     .sort((a, b) => a.ordine - b.ordine);
 }
 
@@ -67,16 +69,18 @@ async function bytesFotoPulita(f: Foto): Promise<ArrayBuffer | Blob> {
   return canvasInBlob(tela, 'image/jpeg', 0.9);
 }
 
-/** Aggiunge le foto pulite (una lista) in una directory dello ZIP */
+/** Aggiunge le foto pulite (una lista) in una directory dello ZIP, leggendole una alla volta */
 async function aggiungiFoto(
-  zip: JSZip,
+  zip: ScrittoreZip,
   prefisso: string,
-  foto: Foto[],
-  letteraDi: (f: Foto) => string
+  foto: FotoLeggera[],
+  letteraDi: (f: FotoLeggera) => string
 ): Promise<void> {
   for (const f of foto) {
+    const intera = await db.foto.get(f.id);
+    if (!intera) continue;
     const nome = nomeFileSicuro(`${letteraDi(f)} - ${f.didascalia || 'foto'}`, 'jpg');
-    zip.file(`${prefisso}${nome}`, await bytesFotoPulita(f));
+    await zip.aggiungi(`${prefisso}${nome}`, await bytesFotoPulita(intera));
   }
 }
 
@@ -86,10 +90,10 @@ async function aggiungiFoto(
  * La lettera della foto è quella dell'INTERO progetto (coerente col PDF).
  */
 async function aggiungiFotoProgetto(
-  zip: JSZip,
+  zip: ScrittoreZip,
   prefisso: string,
   progetto: Progetto,
-  foto: Foto[]
+  foto: FotoLeggera[]
 ): Promise<void> {
   /**
    * La lettera di ogni foto come la calcola l'app: dentro una sezione
@@ -97,7 +101,7 @@ async function aggiungiFotoProgetto(
    * sua cartella — «Piano 2/A.jpg», non «Piano 2/C.jpg».
    */
   const lettere = etichetteFotoDelProgetto(foto, progetto);
-  const letteraDi = (f: Foto) => lettere.get(f.id) ?? etichettaFoto(f, foto);
+  const letteraDi = (f: FotoLeggera) => lettere.get(f.id) ?? etichettaFoto(f, foto);
   const sezioni = [...(progetto.sezioni ?? [])].sort((a, b) => a.ordine - b.ordine);
   if (sezioni.length === 0) {
     await aggiungiFoto(zip, prefisso, foto, letteraDi);
@@ -127,11 +131,11 @@ export async function esportaProgettoZip(
   avanzamento?: (msg: string) => void,
   opzioni: OpzioniReport = OPZIONI_REPORT_DEFAULT
 ): Promise<Blob> {
-  const zip = new JSZip();
+  const zip = new ScrittoreZip();
   const radice = `${segmentoSicuro(progetto.nome, 'Progetto')}/`;
   avanzamento?.('Report PDF…');
   const pdf = await generaReportPdf(progetto, avanzamento, opzioni);
-  zip.file(`${radice}${nomeFileSicuro(`report_${progetto.nome}`, 'pdf')}`, pdf);
+  await zip.aggiungi(`${radice}${nomeFileSicuro(`report_${progetto.nome}`, 'pdf')}`, pdf);
 
   // piano di taglio «a parte»: nel pacchetto diventa un secondo PDF accanto al
   // report, dentro la stessa cartella del progetto
@@ -140,7 +144,7 @@ export async function esportaProgettoZip(
     const taglio = await documentoTaglioProgetto(progetto);
     if (taglio) {
       const { generaPdfNesting } = await import('../pdf/nesting');
-      zip.file(
+      await zip.aggiungi(
         `${radice}${nomeFileSicuro(`taglio_${progetto.nome}`, 'pdf')}`,
         await generaPdfNesting(taglio)
       );
@@ -151,11 +155,7 @@ export async function esportaProgettoZip(
   const foto = await fotoDiProgetto(progetto.id);
   await aggiungiFotoProgetto(zip, radice, progetto, foto);
 
-  avanzamento?.('Compressione…');
-  return zip.generateAsync(
-    { type: 'blob', compression: 'STORE' }, // i JPEG sono già compressi
-    (meta) => avanzamento?.(`Compressione… ${meta.percent.toFixed(0)}%`)
-  );
+  return zip.chiudi();
 }
 
 /**
@@ -167,15 +167,16 @@ export async function esportaCartellaZip(
   avanzamento?: (msg: string) => void,
   opzioni: OpzioniReport = OPZIONI_REPORT_DEFAULT
 ): Promise<Blob> {
-  const zip = new JSZip();
+  const zip = new ScrittoreZip();
   avanzamento?.('Report PDF…');
   const pdf = await generaReportCartella(cartella.id, avanzamento, opzioni);
-  zip.file(nomeFileSicuro(`report_${cartella.nome}`, 'pdf'), pdf);
+  await zip.aggiungi(nomeFileSicuro(`report_${cartella.nome}`, 'pdf'), pdf);
 
   const tutteCartelle = await db.cartelle.toArray();
   const tuttiProgetti = await db.progetti.toArray();
+  const { madre } = alberatura(tutteCartelle);
   const figlie = (id: string) =>
-    tutteCartelle.filter((c) => c.parentId === id).sort((a, b) => a.nome.localeCompare(b.nome));
+    tutteCartelle.filter((c) => madre(c.id) === id).sort((a, b) => a.nome.localeCompare(b.nome));
   const progettiIn = (id: string) =>
     tuttiProgetti.filter((p) => p.cartellaId === id).sort((a, b) => a.nome.localeCompare(b.nome));
 
@@ -200,9 +201,5 @@ export async function esportaCartellaZip(
   };
   await aggiungi(cartella, `${segmentoSicuro(cartella.nome, 'Cartella')}/`);
 
-  avanzamento?.('Compressione…');
-  return zip.generateAsync(
-    { type: 'blob', compression: 'STORE' },
-    (meta) => avanzamento?.(`Compressione… ${meta.percent.toFixed(0)}%`)
-  );
+  return zip.chiudi();
 }
