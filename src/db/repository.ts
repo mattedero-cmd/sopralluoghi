@@ -7,6 +7,7 @@ import {
   type Cliente,
   type DisegnoSvg,
   type Esposizione,
+  type Etichetta,
   type Foto,
   type ID,
   type Impostazioni,
@@ -17,10 +18,20 @@ import {
   type Preventivo,
   type PresetProgetto,
   type Progetto,
+  type QuotaPoligono,
   type Sezione
 } from './types';
 import { nuovoId } from '../utils/id';
-import { conAbbondanzaDelPreset, presetDelMateriale, stessiTeli, teliDelPreset } from '../utils/preset';
+import {
+  conAbbondanzaDelPreset,
+  materialiDelPreset,
+  presetDelMateriale,
+  stessiTeli,
+  teliDelPreset
+} from '../utils/preset';
+import { dividiFamiglie, famiglieCopiate } from '../utils/famiglie';
+import { eCopiaEtichetta, famigliaDi } from '../geometry/nomenclatura';
+import { segnaEliminati } from './eliminati';
 import { blobMiniatura, blobOrigine } from '../utils/image';
 import { inizioSalvataggio, fineSalvataggio } from '../state/saveStatus';
 import { mostraToast } from '../state/toast';
@@ -55,6 +66,37 @@ function messaggioErroreScrittura(descrizione: string, err: unknown): string {
 }
 
 const ora = () => Date.now();
+
+/** le annotazioni di queste foto sono cambiate: lo si segna, per la sincronizzazione */
+async function toccaAnnotazioni(fotoIds: Iterable<ID>): Promise<void> {
+  const adesso = ora();
+  for (const id of new Set(fotoIds)) await db.foto.update(id, { annotateIl: adesso, modificataIl: adesso });
+}
+
+/**
+ * Cambia i METADATI di una foto, senza far sembrare cambiate le annotazioni.
+ *
+ * Una foto di prima non ha la data delle annotazioni, e per la
+ * sincronizzazione vale allora quella della foto: spostarla di sezione su un
+ * telefono avrebbe fatto passare per «più recenti» le sue misure vecchie.
+ * Prima di toccare la data della foto si fissa quella delle annotazioni.
+ */
+async function aggiornaMetaFoto(id: ID, modifiche: Partial<Foto>): Promise<void> {
+  const f = await db.foto.get(id);
+  if (!f) return;
+  await db.foto.update(id, {
+    ...(f.annotateIl === undefined ? { annotateIl: f.modificataIl } : {}),
+    modificataIl: ora(),
+    ...modifiche
+  });
+}
+
+/** riscrive delle annotazioni e segna le loro foto come cambiate (dentro una transazione) */
+async function riscriviAnnotazioni(ann: Annotazione[]): Promise<void> {
+  if (ann.length === 0) return;
+  await db.annotazioni.bulkPut(ann);
+  await toccaAnnotazioni(ann.map((a) => a.fotoId));
+}
 
 // ---------------------------------------------------------------------------
 // Cartelle
@@ -114,30 +156,52 @@ async function idCartelleDiscendenti(id: ID): Promise<ID[]> {
  * in un'unica transazione. La conferma esplicita spetta alla UI.
  */
 export async function eliminaCartella(id: ID): Promise<void> {
+  const via: ID[] = [];
   await scrivi('eliminare la cartella', () =>
     db.transaction(
       'rw',
-      [db.cartelle, db.progetti, db.foto, db.annotazioni, db.preventivi],
+      [db.cartelle, db.progetti, db.foto, db.annotazioni, db.preventivi, db.nesting, db.disegni, db.porte],
       async () => {
+        const madre = (await db.cartelle.get(id))?.parentId ?? null;
         const cartelle = await idCartelleDiscendenti(id);
         const progetti = await db.progetti.where('cartellaId').anyOf(cartelle).primaryKeys();
         const foto = await db.foto.where('progettoId').anyOf(progetti).primaryKeys();
+        const porte = await db.porte.where('progettoId').anyOf(progetti).primaryKeys();
         await db.annotazioni.where('fotoId').anyOf(foto).delete();
         await db.foto.bulkDelete(foto);
+        await db.porte.bulkDelete(porte);
         await db.preventivi.where('progettoId').anyOf(progetti).modify({ progettoId: null });
+        // piani di taglio e disegni non si buttano via con la cartella (è la
+        // regola di `eliminaProgetto`): salgono in quella che la conteneva.
+        // Restavano attaccati a una cartella che non c'era più, e nessuna
+        // schermata li mostrava
+        await db.nesting.where('progettoId').anyOf(progetti).modify({ progettoId: null, cartellaId: madre });
+        await db.nesting.where('cartellaId').anyOf(cartelle).modify({ cartellaId: madre });
+        await db.disegni.where('progettoId').anyOf(progetti).modify({ progettoId: null, cartellaId: madre });
+        await db.disegni.where('cartellaId').anyOf(cartelle).modify({ cartellaId: madre });
         await db.progetti.bulkDelete(progetti);
         await db.cartelle.bulkDelete(cartelle);
+        via.push(...cartelle, ...progetti, ...foto, ...porte);
       }
     )
   );
+  segnaEliminati(via);
 }
 
 /** Conteggio del contenuto, per messaggi di conferma espliciti */
-export async function contenutoCartella(id: ID): Promise<{ progetti: number; foto: number }> {
+export async function contenutoCartella(
+  id: ID
+): Promise<{ progetti: number; foto: number; allegati: number }> {
   const cartelle = await idCartelleDiscendenti(id);
   const progetti = await db.progetti.where('cartellaId').anyOf(cartelle).primaryKeys();
   const foto = await db.foto.where('progettoId').anyOf(progetti).count();
-  return { progetti: progetti.length, foto };
+  // piani di taglio e disegni: restano, nella cartella che contiene questa
+  const allegati = new Set<ID>();
+  for (const tabella of [db.nesting, db.disegni]) {
+    for (const k of await tabella.where('cartellaId').anyOf(cartelle).primaryKeys()) allegati.add(k);
+    for (const k of await tabella.where('progettoId').anyOf(progetti).primaryKeys()) allegati.add(k);
+  }
+  return { progetti: progetti.length, foto, allegati: allegati.size };
 }
 
 // ---------------------------------------------------------------------------
@@ -246,17 +310,19 @@ export async function eliminaSezione(progettoId: ID, sezioneId: ID): Promise<voi
 /** Assegna una foto a una sezione (o la toglie, con null) */
 export async function assegnaFotoSezione(fotoId: ID, sezioneId: ID | null): Promise<void> {
   await scrivi('spostare la foto', () =>
-    db.foto.update(fotoId, { sezioneId: sezioneId ?? undefined, modificataIl: ora() })
+    aggiornaMetaFoto(fotoId, { sezioneId: sezioneId ?? undefined })
   );
 }
 
 export async function eliminaProgetto(id: ID): Promise<void> {
+  const via: ID[] = [id];
   await scrivi('eliminare il progetto', () =>
     db.transaction(
       'rw',
       [db.progetti, db.foto, db.annotazioni, db.preventivi, db.nesting, db.disegni, db.porte],
       async () => {
         const foto = await db.foto.where('progettoId').equals(id).primaryKeys();
+        via.push(...foto, ...(await db.porte.where('progettoId').equals(id).primaryKeys()));
         await db.porte.where('progettoId').equals(id).delete();
         await db.annotazioni.where('fotoId').anyOf(foto).delete();
         await db.foto.bulkDelete(foto);
@@ -270,6 +336,7 @@ export async function eliminaProgetto(id: ID): Promise<void> {
       }
     )
   );
+  segnaEliminati(via);
 }
 
 /**
@@ -291,8 +358,10 @@ async function copiaFoto(
   sezioneDi: (f: Foto) => ID | undefined,
   daOrdine: number,
   /** dove è finita una porta copiata insieme alle foto (assente: stessa porta) */
-  portaDi?: (vecchio: ID) => ID | undefined
-): Promise<EsitoTrasloco & { nuoveFoto: Map<ID, ID> }> {
+  portaDi?: (vecchio: ID) => ID | undefined,
+  /** come si chiama di là il materiale di una forma (assente: i materiali sono gli stessi) */
+  materialeDi: (vecchio: ID) => ID = (m) => m
+): Promise<{ foto: number; legamiSciolti: number; nuoveFoto: Map<ID, ID>; nuoveAnnotazioni: Annotazione[] }> {
   const nuoveFoto = new Map<ID, ID>(originali.map((f) => [f.id, nuovoId()]));
   const nuoveAnn = new Map<ID, ID>();
   const annPerFoto = new Map<ID, Annotazione[]>();
@@ -302,6 +371,7 @@ async function copiaFoto(
     for (const a of ann) nuoveAnn.set(a.id, nuovoId());
   }
 
+  const copiate: Annotazione[] = [];
   let ordine = daOrdine;
   let legamiSciolti = 0;
   for (const f of originali) {
@@ -325,18 +395,39 @@ async function copiaFoto(
       (vecchio) => nuoveAnn.get(vecchio)
     );
     await db.foto.add(copia);
-    await db.annotazioni.bulkAdd(
-      (annPerFoto.get(f.id) ?? []).map((a) => ({
+    for (const a of annPerFoto.get(f.id) ?? []) {
+      copiate.push({
         ...a,
         id: nuoveAnn.get(a.id) as ID,
         fotoId: id,
+        ...(a.materialeId ? { materialeId: materialeDi(a.materialeId) } : {}),
         ...(a.tipo === 'etichetta' && a.portaId && portaDi?.(a.portaId)
           ? { portaId: portaDi(a.portaId) }
           : {})
-      }))
-    );
+      });
+    }
   }
-  return { foto: originali.length, legamiSciolti, nuoveFoto };
+  // le misure ripetute fanno famiglia per conto loro: con lo stesso gruppo di
+  // quelle di partenza l'app le contava tutte insieme, in uno solo dei due
+  // sopralluoghi. Una copia il cui originale non è fra queste foto lo riceve
+  const daProgetto = originali[0]?.progettoId;
+  const casa =
+    daProgetto && copiate.some(eCopiaEtichetta)
+      ? await db.annotazioni.where('fotoId').anyOf(await db.foto.where('progettoId').equals(daProgetto).primaryKeys()).toArray()
+      : [];
+  const misure = new Map<ID, { forma: QuotaPoligono; foto: Foto | null }>();
+  for (const a of casa) {
+    if (a.tipo !== 'quotaPoligono' || eCopiaEtichetta(a) || misure.has(famigliaDi(a))) continue;
+    if (copiate.some((c) => eCopiaEtichetta(c) && famigliaDi(c) === famigliaDi(a))) {
+      misure.set(famigliaDi(a), {
+        forma: { ...a, ...(a.materialeId ? { materialeId: materialeDi(a.materialeId) } : {}) },
+        foto: (await db.foto.get(a.fotoId)) ?? null
+      });
+    }
+  }
+  const nuoveAnnotazioni = famiglieCopiate(copiate, { nuovoGruppo: nuovoId, originaleDi: (k) => misure.get(k) });
+  await db.annotazioni.bulkAdd(nuoveAnnotazioni);
+  return { foto: originali.length, legamiSciolti, nuoveFoto, nuoveAnnotazioni };
 }
 
 /**
@@ -436,6 +527,10 @@ export interface EsitoTrasloco {
   foto: number;
   /** quanti legami fra foto si sono dovuti sciogliere */
   legamiSciolti: number;
+  /** quante porte rilevate sono andate con le foto (spostate, o copiate) */
+  porte: number;
+  /** i materiali che nel progetto di arrivo non ci sono: quelle forme restano senza */
+  materialiMancanti: string[];
 }
 
 /** l'ordine da dare alla prossima foto di un progetto: in fondo alla fila */
@@ -512,6 +607,174 @@ async function sciogliLegamiTrasloco(mosse: Foto[], daProgettoId: ID): Promise<n
   return sciolti;
 }
 
+/**
+ * I MATERIALI DI UN SOPRALLUOGO DETTI NELL'ALTRO, per nome.
+ *
+ * Ogni progetto ha i suoi, con id suoi: il «Solare» di qui e quello di là sono
+ * la stessa pellicola ma due id diversi. Una foto che trasloca con l'id
+ * vecchio finiva «Senza materiale» nel piano di taglio, sulla bobina
+ * sbagliata. Se di là il materiale non c'è l'id resta quello: riportando la
+ * foto indietro lo ritrova, e intanto si dice quale manca.
+ */
+function traduttoreMateriali(
+  da: PresetProgetto | undefined,
+  a: PresetProgetto | undefined
+): { di: (id: ID) => ID; mancanti: Set<string> } {
+  const uguale = (x: string, y: string) =>
+    x.trim().toLocaleLowerCase('it') === y.trim().toLocaleLowerCase('it');
+  const arrivo = materialiDelPreset(a);
+  const mancanti = new Set<string>();
+  return {
+    mancanti,
+    di: (id) => {
+      if (arrivo.some((m) => m.id === id)) return id;
+      const nome = materialiDelPreset(da).find((m) => m.id === id)?.nome;
+      if (!nome) return id;
+      const gemello = arrivo.find((m) => uguale(m.nome, nome));
+      if (!gemello) mancanti.add(nome);
+      return gemello?.id ?? id;
+    }
+  };
+}
+
+/** una porta coi materiali detti nel progetto di arrivo */
+function portaTradotta(p: Porta, di: (id: ID) => ID): Porta {
+  const materiali = p.materiali
+    ? (Object.fromEntries(Object.entries(p.materiali).map(([posto, m]) => [posto, m ? di(m) : m])) as Porta['materiali'])
+    : undefined;
+  return {
+    ...p,
+    ...(p.materialeId ? { materialeId: di(p.materialeId) } : {}),
+    ...(materiali ? { materiali } : {})
+  };
+}
+
+/** la porta con una lettera libera di là: la sua, se non è già presa */
+async function conLetteraLibera(p: Porta, aProgettoId: ID): Promise<Porta> {
+  const usate = (await db.porte.where('progettoId').equals(aProgettoId).toArray())
+    .filter((x) => x.id !== p.id)
+    .map((x) => x.lettera);
+  if (!usate.includes(p.lettera)) return p;
+  const lettera = prossimaLetteraPorta(usate);
+  return { ...p, lettera, nome: p.nome === `Porta ${p.lettera}` ? `Porta ${lettera}` : p.nome };
+}
+
+/** il foglio delle foto del rilievo di una porta, fra le foto di un progetto */
+async function foglioDellaPorta(portaId: ID, progettoId: ID): Promise<Foto | undefined> {
+  return db.foto
+    .where('progettoId')
+    .equals(progettoId)
+    .filter((f) => f.collagePorta?.portaId === portaId)
+    .first();
+}
+
+/**
+ * QUELLO CHE LE FOTO SI PORTANO DIETRO cambiando sopralluogo.
+ *
+ * Una foto non è solo i suoi pixel: ci sono sopra misure ripetute altrove,
+ * etichette di porte rilevate, materiali del preset. Spostando la sola foto,
+ * di qua le copie restavano senza misura, di là l'etichetta puntava a una
+ * porta di un altro progetto (e salvandola si riscriveva quella), e il
+ * materiale diventava «nessuno». Qui, nella stessa transazione:
+ * - le famiglie di copie a cavallo si dividono, ognuna col suo originale;
+ * - una porta va con la foto se di qua non resta nessuna sua etichetta;
+ *   altrimenti di là ne nasce una copia;
+ * - i materiali si ritrovano per nome.
+ */
+async function traslocaContenuto(
+  mosse: Foto[],
+  da: Progetto,
+  a: Progetto
+): Promise<Pick<EsitoTrasloco, 'porte' | 'materialiMancanti'>> {
+  const parte = new Set(mosse.map((f) => f.id));
+  const calibrazioni = new Map<ID, Pick<Foto, 'scala' | 'piano' | 'piani'>>();
+  await db.foto.where('progettoId').equals(da.id).each((f) => {
+    calibrazioni.set(f.id, { scala: f.scala, piano: f.piano, piani: f.piani });
+  });
+  const tutte = await db.annotazioni.where('fotoId').anyOf([...calibrazioni.keys()]).toArray();
+  const via = new Map(tutte.filter((x) => parte.has(x.fotoId)).map((x) => [x.id, x]));
+  const qui = tutte.filter((x) => !parte.has(x.fotoId));
+
+  // 1. le misure ripetute
+  const divise = dividiFamiglie([...via.values()], qui, {
+    nuovoGruppo: nuovoId,
+    fotoDi: (id) => calibrazioni.get(id) ?? null
+  });
+  await riscriviAnnotazioni(divise.restano);
+  const cambiate = new Map<ID, Annotazione>(divise.partono.map((x) => [x.id, x]));
+  const adesso = (id: ID) => cambiate.get(id) ?? via.get(id)!;
+
+  // 2. i materiali
+  const materiali = traduttoreMateriali(da.preset, a.preset);
+  for (const id of via.keys()) {
+    const x = adesso(id);
+    if (!x.materialeId) continue;
+    const m = materiali.di(x.materialeId);
+    if (m !== x.materialeId) cambiate.set(id, { ...x, materialeId: m });
+  }
+
+  // 3. le porte rilevate, dalle loro etichette
+  const eEtichettaDi = (x: Annotazione, portaId: ID): x is Etichetta => x.tipo === 'etichetta' && x.portaId === portaId;
+  const citate = new Set<ID>();
+  for (const x of via.values()) if (x.tipo === 'etichetta' && x.portaId) citate.add(x.portaId);
+  const famiglie = new Map<ID, ID>();
+  let porte = 0;
+  for (const portaId of citate) {
+    const porta = await db.porte.get(portaId);
+    if (!porta || porta.progettoId === a.id) continue;
+    const resta = porta.progettoId !== da.id || qui.some((x) => eEtichettaDi(x, portaId));
+    const foglio = await foglioDellaPorta(portaId, da.id);
+    const rilievo = porta.fotoRilievoId && parte.has(porta.fotoRilievoId) ? porta.fotoRilievoId : null;
+    const id = resta ? nuovoId() : porta.id;
+    if (resta && !famiglie.has(porta.famiglia ?? porta.id)) famiglie.set(porta.famiglia ?? porta.id, id);
+    const nuova = await conLetteraLibera(
+      {
+        ...portaTradotta(porta, materiali.di),
+        id,
+        progettoId: a.id,
+        fotoRilievoId: rilievo,
+        ...(resta ? { famiglia: famiglie.get(porta.famiglia ?? porta.id), creatoIl: ora() } : {}),
+        modificatoIl: ora()
+      },
+      a.id
+    );
+    await db.porte.put(nuova);
+    porte++;
+    for (const x of via.values()) {
+      const e = adesso(x.id);
+      if (!eEtichettaDi(e, portaId)) continue;
+      cambiate.set(x.id, { ...e, portaId: id, lettera: e.lettera === porta.nome ? nuova.nome : e.lettera });
+    }
+    // il foglio con le foto del rilievo va con la sua porta
+    if (foglio && !(resta && !parte.has(foglio.id))) {
+      const mossa = mosse.find((f) => f.id === foglio.id);
+      const collagePorta = { ...foglio.collagePorta!, portaId: id };
+      if (mossa) await db.foto.update(foglio.id, { collagePorta });
+      else {
+        await aggiornaMetaFoto(foglio.id, {
+          collagePorta,
+          progettoId: a.id,
+          sezioneId: undefined,
+          ordine: await ordineInCoda(a.id)
+        });
+      }
+    } else if (foglio) {
+      await db.foto.add({
+        ...foglio,
+        id: nuovoId(),
+        progettoId: a.id,
+        sezioneId: undefined,
+        ordine: await ordineInCoda(a.id),
+        collagePorta: { ...foglio.collagePorta!, portaId: id },
+        creataIl: ora(),
+        modificataIl: ora()
+      });
+    }
+  }
+  await riscriviAnnotazioni([...cambiate.values()]);
+  return { porte, materialiMancanti: [...materiali.mancanti] };
+}
+
 /** le foto di una sezione; con `null` quelle che stanno fuori da ogni sezione */
 async function fotoDellaSezione(progettoId: ID, sezioneId: ID | null): Promise<Foto[]> {
   const p = await db.progetti.get(progettoId);
@@ -537,7 +800,7 @@ export async function spostaFotoInProgetto(
   aSezioneId: ID | null = null
 ): Promise<EsitoTrasloco> {
   return scrivi('spostare la foto in un altro progetto', () =>
-    db.transaction('rw', [db.progetti, db.foto], async () => {
+    db.transaction('rw', [db.progetti, db.foto, db.annotazioni, db.porte], async () => {
       const f = await db.foto.get(fotoId);
       if (!f) throw new Error('Foto non trovata.');
       const dest = await db.progetti.get(aProgettoId);
@@ -547,19 +810,20 @@ export async function spostaFotoInProgetto(
         : undefined;
       if (f.progettoId === aProgettoId) {
         // stesso progetto: è solo un cambio di sezione
-        await db.foto.update(fotoId, { sezioneId: sezione, modificataIl: ora() });
-        return { foto: 1, legamiSciolti: 0 };
+        await aggiornaMetaFoto(fotoId, { sezioneId: sezione });
+        return { foto: 1, legamiSciolti: 0, porte: 0, materialiMancanti: [] };
       }
+      const da = await db.progetti.get(f.progettoId);
       const legamiSciolti = await sciogliLegamiTrasloco([f], f.progettoId);
-      await db.foto.update(fotoId, {
+      const contenuto = da ? await traslocaContenuto([f], da, dest) : { porte: 0, materialiMancanti: [] };
+      await aggiornaMetaFoto(fotoId, {
         progettoId: aProgettoId,
         sezioneId: sezione,
-        ordine: await ordineInCoda(aProgettoId),
-        modificataIl: ora()
+        ordine: await ordineInCoda(aProgettoId)
       });
       await db.progetti.update(f.progettoId, { modificatoIl: ora() });
       await db.progetti.update(aProgettoId, { modificatoIl: ora() });
-      return { foto: 1, legamiSciolti };
+      return { foto: 1, legamiSciolti, ...contenuto };
     })
   );
 }
@@ -577,7 +841,7 @@ export async function spostaSezioneInProgetto(
   aProgettoId: ID
 ): Promise<EsitoTrasloco> {
   return scrivi('spostare la sezione in un altro progetto', () =>
-    db.transaction('rw', [db.progetti, db.foto], async () => {
+    db.transaction('rw', [db.progetti, db.foto, db.annotazioni, db.porte], async () => {
       if (daProgettoId === aProgettoId) throw new Error('La sezione è già in questo progetto.');
       const da = await db.progetti.get(daProgettoId);
       const a = await db.progetti.get(aProgettoId);
@@ -587,15 +851,11 @@ export async function spostaSezioneInProgetto(
 
       const mosse = await fotoDellaSezione(daProgettoId, sezioneId);
       const legamiSciolti = await sciogliLegamiTrasloco(mosse, daProgettoId);
+      const contenuto = await traslocaContenuto(mosse, da, a);
       const sezione = await sezioneGemella(aProgettoId, modello);
       let ordine = await ordineInCoda(aProgettoId);
       for (const f of mosse) {
-        await db.foto.update(f.id, {
-          progettoId: aProgettoId,
-          sezioneId: sezione,
-          ordine: ordine++,
-          modificataIl: ora()
-        });
+        await aggiornaMetaFoto(f.id, { progettoId: aProgettoId, sezioneId: sezione, ordine: ordine++ });
       }
       // la sezione svuotata non resta in giro: le sue foto sono tutte partite
       if (modello) {
@@ -605,7 +865,7 @@ export async function spostaSezioneInProgetto(
       }
       await db.progetti.update(daProgettoId, { modificatoIl: ora() });
       await db.progetti.update(aProgettoId, { modificatoIl: ora() });
-      return { foto: mosse.length, legamiSciolti };
+      return { foto: mosse.length, legamiSciolti, ...contenuto };
     })
   );
 }
@@ -623,7 +883,7 @@ export async function duplicaSezioneInProgetto(
   aProgettoId: ID
 ): Promise<EsitoTrasloco> {
   return scrivi('duplicare la sezione in un altro progetto', () =>
-    db.transaction('rw', [db.progetti, db.foto, db.annotazioni], async () => {
+    db.transaction('rw', [db.progetti, db.foto, db.annotazioni, db.porte], async () => {
       const da = await db.progetti.get(daProgettoId);
       const a = await db.progetti.get(aProgettoId);
       if (!da || !a) throw new Error('Progetto non trovato.');
@@ -634,14 +894,62 @@ export async function duplicaSezioneInProgetto(
       const sezione = await sezioneGemella(aProgettoId, modello);
       // i legami interni alla sezione seguono le copie; quelli che uscivano
       // dalla sezione si sciolgono, e `copiaFoto` li conta
+      const materiali = traduttoreMateriali(da.preset, a.preset);
+      // le porte rilevate si copiano con le loro etichette: puntare a quelle
+      // di partenza vorrebbe dire che, correggendone una di là, cambia anche qui
+      const citate = new Set<ID>();
+      for (const x of await db.annotazioni.where('fotoId').anyOf(originali.map((f) => f.id)).toArray()) {
+        if (x.tipo === 'etichetta' && x.portaId) citate.add(x.portaId);
+      }
+      for (const f of originali) if (f.collagePorta) citate.add(f.collagePorta.portaId);
+      const porte = (await db.porte.bulkGet([...citate])).filter((p): p is Porta => !!p);
+      const nuovePorte = new Map<ID, ID>(porte.map((p) => [p.id, nuovoId()]));
+      const fogli = new Map<ID, Foto>();
+      for (const p of porte) {
+        const foglio = await foglioDellaPorta(p.id, daProgettoId);
+        if (foglio && !originali.some((f) => f.id === foglio.id)) fogli.set(foglio.id, foglio);
+      }
       const esito = await copiaFoto(
-        originali,
+        [...originali, ...fogli.values()],
         aProgettoId,
-        () => sezione,
-        await ordineInCoda(aProgettoId)
+        (f) => (fogli.has(f.id) ? undefined : sezione),
+        await ordineInCoda(aProgettoId),
+        (v) => nuovePorte.get(v),
+        materiali.di
+      );
+      const nomi = new Map<ID, { prima: string; dopo: string }>();
+      for (const p of porte) {
+        const nuova = await conLetteraLibera(
+          {
+            ...portaTradotta(p, materiali.di),
+            id: nuovePorte.get(p.id) as ID,
+            famiglia: nuovePorte.get(p.famiglia ?? p.id) ?? (nuovePorte.get(p.id) as ID),
+            progettoId: aProgettoId,
+            fotoRilievoId: p.fotoRilievoId ? (esito.nuoveFoto.get(p.fotoRilievoId) ?? null) : null,
+            creatoIl: ora(),
+            modificatoIl: ora()
+          },
+          aProgettoId
+        );
+        await db.porte.add(nuova);
+        nomi.set(nuova.id, { prima: p.nome, dopo: nuova.nome });
+      }
+      // di là la porta può aver preso un'altra lettera: l'etichetta la segue
+      await db.annotazioni.bulkPut(
+        esito.nuoveAnnotazioni.flatMap((x) => {
+          const n = x.tipo === 'etichetta' && x.portaId ? nomi.get(x.portaId) : undefined;
+          return n && x.tipo === 'etichetta' && x.lettera === n.prima && n.prima !== n.dopo
+            ? [{ ...x, lettera: n.dopo }]
+            : [];
+        })
       );
       await db.progetti.update(aProgettoId, { modificatoIl: ora() });
-      return esito;
+      return {
+        foto: originali.length,
+        legamiSciolti: esito.legamiSciolti,
+        porte: porte.length,
+        materialiMancanti: [...materiali.mancanti]
+      };
     })
   );
 }
@@ -787,6 +1095,7 @@ export async function impostaSfondoPianta(piantaId: ID, sorgente: Foto): Promise
       // PRIVACY: le regioni oscurate seguono i pixel della foto di riferimento
       censure: sorgente.censure?.map((c) => ({ ...c })),
       voltiCercati: sorgente.voltiCercati,
+      pixelIl: ora(),
       modificataIl: ora()
     })
   );
@@ -815,6 +1124,7 @@ export async function incorporaCensureFoto(
       miniaturaTipo: 'image/jpeg',
       censure: undefined,
       voltiCercati: true,
+      pixelIl: ora(),
       modificataIl: ora()
     })
   );
@@ -825,7 +1135,7 @@ export async function aggiornaFoto(
   modifiche: Partial<Omit<Foto, 'id' | 'progettoId' | 'origine' | 'origineTipo' | 'creataIl'>>
 ): Promise<void> {
   await scrivi('salvare le modifiche alla foto', () =>
-    db.foto.update(id, { ...modifiche, modificataIl: ora() })
+    db.transaction('rw', db.foto, () => aggiornaMetaFoto(id, modifiche))
   );
 }
 
@@ -844,7 +1154,7 @@ export async function riordinaFoto(idsInOrdine: ID[]): Promise<void> {
     const adesso = ora();
     await db.transaction('rw', db.foto, async () => {
       for (let i = 0; i < idsInOrdine.length; i++) {
-        await db.foto.update(idsInOrdine[i], { ordine: i, modificataIl: adesso });
+        await aggiornaMetaFoto(idsInOrdine[i], { ordine: i, modificataIl: adesso });
       }
     });
   });
@@ -863,7 +1173,7 @@ export async function scriviEtichetteFoto(
     const adesso = ora();
     await db.transaction('rw', db.foto, async () => {
       for (const m of modifiche) {
-        await db.foto.update(m.id, { etichetta: m.etichetta, modificataIl: adesso });
+        await aggiornaMetaFoto(m.id, { etichetta: m.etichetta, modificataIl: adesso });
       }
     });
   });
@@ -872,6 +1182,16 @@ export async function scriviEtichetteFoto(
 export async function eliminaFoto(id: ID): Promise<void> {
   await scrivi('eliminare la foto', () =>
     db.transaction('rw', [db.foto, db.annotazioni], async () => {
+      // una misura presa qui e ripetuta sulle altre foto del sopralluogo non se
+      // ne va con questa: passa a una delle sue copie, se no restavano codici
+      // senza misura e il piano di taglio le perdeva
+      const f0 = await db.foto.get(id);
+      if (f0) {
+        const via = await db.annotazioni.where('fotoId').equals(id).toArray();
+        const altre = (await db.foto.where('progettoId').equals(f0.progettoId).primaryKeys()).filter((x) => x !== id);
+        const qui = await db.annotazioni.where('fotoId').anyOf(altre).toArray();
+        await riscriviAnnotazioni(dividiFamiglie(via, qui, { nuovoGruppo: nuovoId, fotoDi: () => f0 }).restano);
+      }
       await db.annotazioni.where('fotoId').equals(id).delete();
       // le foto di DETTAGLIO collegate a questa foto tornano autonome (non
       // vengono cancellate né lasciate orfane verso un id inesistente)
@@ -883,6 +1203,7 @@ export async function eliminaFoto(id: ID): Promise<void> {
       await db.foto.delete(id);
     })
   );
+  segnaEliminati([id]);
 }
 
 // ---------------------------------------------------------------------------
@@ -890,7 +1211,9 @@ export async function eliminaFoto(id: ID): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export async function salvaAnnotazione(a: Annotazione): Promise<void> {
-  await scrivi("salvare l'annotazione", () => db.annotazioni.put(a));
+  await scrivi("salvare l'annotazione", () =>
+    db.transaction('rw', [db.annotazioni, db.foto], () => riscriviAnnotazioni([a]))
+  );
 }
 
 /**
@@ -905,7 +1228,7 @@ export async function salvaAnnotazioniFoto(fotoId: ID, annotazioni: Annotazione[
       if (incoerenti.length > 0) throw new Error('Annotazione non collegata alla foto corretta');
       await db.annotazioni.where('fotoId').equals(fotoId).delete();
       await db.annotazioni.bulkAdd(annotazioni);
-      await db.foto.update(fotoId, { modificataIl: ora() });
+      await toccaAnnotazioni([fotoId]);
     })
   );
 }
@@ -990,15 +1313,20 @@ export async function applicaPresetATutto(
           }
         }
       }
-      const adesso = ora();
-      for (const id of toccate) await db.foto.update(id, { modificataIl: adesso });
+      await toccaAnnotazioni(toccate);
     });
     return { forme, abbondanze, teli };
   });
 }
 
 export async function eliminaAnnotazione(id: ID): Promise<void> {
-  await scrivi("eliminare l'annotazione", () => db.annotazioni.delete(id));
+  await scrivi("eliminare l'annotazione", () =>
+    db.transaction('rw', [db.annotazioni, db.foto], async () => {
+      const a = await db.annotazioni.get(id);
+      await db.annotazioni.delete(id);
+      if (a) await toccaAnnotazioni([a.fotoId]);
+    })
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1056,6 +1384,7 @@ export async function eliminaCliente(id: ID): Promise<void> {
       await db.clienti.delete(id);
     })
   );
+  segnaEliminati([id]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1122,6 +1451,7 @@ export async function aggiornaPreventivo(
 
 export async function eliminaPreventivo(id: ID): Promise<void> {
   await scrivi('eliminare il preventivo', () => db.preventivi.delete(id));
+  segnaEliminati([id]);
 }
 
 export interface TotaliPreventivo {
@@ -1416,6 +1746,7 @@ export async function spostaNesting(id: ID, dove: Destinazione): Promise<void> {
 
 export async function eliminaNesting(id: ID): Promise<void> {
   await scrivi('eliminare il lavoro di nesting', () => db.nesting.delete(id));
+  segnaEliminati([id]);
 }
 
 /* --- disegni SVG ----------------------------------------------------- */
@@ -1499,6 +1830,7 @@ export async function spostaDisegno(id: ID, dove: Destinazione): Promise<void> {
 
 export async function eliminaDisegno(id: ID): Promise<void> {
   await scrivi('eliminare il disegno', () => db.disegni.delete(id));
+  segnaEliminati([id]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1531,7 +1863,6 @@ export function prossimaLetteraPorta(usate: string[]): string {
   }
 }
 
-/** Salva una porta nuova (lettera e nome assegnati qui) o ne aggiorna una. */
 /** il materiale di una porta già rilevata, cambiato (assente = nessuno) */
 export async function cambiaMaterialePorta(id: ID, materialeId: ID | undefined): Promise<void> {
   await scrivi('cambiare il materiale della porta', async () => {
@@ -1561,6 +1892,7 @@ export async function cambiaMaterialePostoPorta(
   });
 }
 
+/** Salva una porta nuova (lettera e nome assegnati qui) o ne aggiorna una. */
 export async function salvaPorta(dati: {
   id?: ID | null;
   progettoId: ID;
@@ -1581,8 +1913,13 @@ export async function salvaPorta(dati: {
   coloriAnta?: boolean;
 }): Promise<Porta> {
   return scrivi('salvare la porta', () =>
-    db.transaction('rw', [db.porte], async () => {
-      const esistente = dati.id ? await db.porte.get(dati.id) : undefined;
+    db.transaction('rw', [db.porte, db.foto, db.annotazioni], async () => {
+      const trovata = dati.id ? await db.porte.get(dati.id) : undefined;
+      // una porta di un ALTRO sopralluogo (un'etichetta arrivata con una foto
+      // spostata, prima che le porte la seguissero) non si riscrive da qui: ne
+      // nasce una di questo progetto, e le etichette di qui passano a lei
+      const daAltrove = trovata && trovata.progettoId !== dati.progettoId ? trovata : undefined;
+      const esistente = daAltrove ? undefined : trovata;
       if (esistente) {
         const agg: Porta = {
           ...esistente,
@@ -1621,6 +1958,15 @@ export async function salvaPorta(dati: {
         modificatoIl: ora()
       };
       await db.porte.add(nuova);
+      if (daAltrove || (dati.id && !trovata)) {
+        const vecchia = dati.id as ID;
+        const foto = await db.foto.where('progettoId').equals(dati.progettoId).primaryKeys();
+        await riscriviAnnotazioni(
+          (await db.annotazioni.where('fotoId').anyOf(foto).toArray()).flatMap((x) =>
+            x.tipo === 'etichetta' && x.portaId === vecchia ? [{ ...x, portaId: id, lettera: nuova.nome }] : []
+          )
+        );
+      }
       return nuova;
     })
   );
@@ -1661,6 +2007,7 @@ export async function salvaCollagePorta(
       ...dati,
       // la didascalia la tiene chi l'ha cambiata a mano
       didascalia: esistente.didascalia || didascalia,
+      pixelIl: ora(),
       modificataIl: ora()
     };
     await scrivi('salvare le foto della porta', () => db.foto.put(agg));
@@ -1676,13 +2023,15 @@ export async function eliminaPorta(id: ID): Promise<void> {
       const porta = await db.porte.get(id);
       if (!porta) return;
       const foto = await db.foto.where('progettoId').equals(porta.progettoId).primaryKeys();
-      const ann = await db.annotazioni.where('fotoId').anyOf(foto).toArray();
-      await db.annotazioni.bulkDelete(
-        ann.filter((a) => a.tipo === 'etichetta' && a.portaId === id).map((a) => a.id)
+      const etichette = (await db.annotazioni.where('fotoId').anyOf(foto).toArray()).filter(
+        (a) => a.tipo === 'etichetta' && a.portaId === id
       );
+      await db.annotazioni.bulkDelete(etichette.map((a) => a.id));
+      await toccaAnnotazioni(etichette.map((a) => a.fotoId));
       await db.porte.delete(id);
     })
   );
+  segnaEliminati([id]);
 }
 
 /**

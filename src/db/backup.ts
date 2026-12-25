@@ -1,5 +1,7 @@
 import JSZip from 'jszip';
+import type { Table } from 'dexie';
 import { db } from './db';
+import { eliminati } from './eliminati';
 import type {
   Annotazione,
   Cartella,
@@ -16,6 +18,82 @@ import type {
 
 const VERSIONE_BACKUP = 5;
 
+type MetaFoto = Omit<Foto, 'origine' | 'miniatura'>;
+
+/**
+ * UN'ANNOTAZIONE COME VIAGGIA IN UN JSON.
+ *
+ * La foto scattata dentro un «Dettaglio» è fatta di byte (ArrayBuffer), e un
+ * ArrayBuffer in un JSON diventa `{}`: il backup e la sincronizzazione la
+ * perdevano, e rileggendosela la cancellavano anche dal telefono che l'aveva
+ * scattata. I byte viaggiano a parte, come le foto; qui resta il nome del file.
+ */
+export type AnnotazioneEsportata = Annotazione & { dettaglioFile?: string };
+
+/** un'impronta dei byte: due foto diverse dello stesso dettaglio hanno due nomi */
+function impronta(dati: ArrayBuffer): string {
+  let h = 0x811c9dc5;
+  for (const b of new Uint8Array(dati)) h = Math.imul(h ^ b, 0x01000193);
+  return `${dati.byteLength.toString(36)}-${(h >>> 0).toString(36)}`;
+}
+
+/** separa le foto dei dettagli dalle annotazioni che le portano */
+export function staccaDettagli(ann: Annotazione[]): {
+  annotazioni: AnnotazioneEsportata[];
+  dettagli: Map<string, ArrayBuffer>;
+} {
+  const dettagli = new Map<string, ArrayBuffer>();
+  const annotazioni = ann.map((a): AnnotazioneEsportata => {
+    if (a.tipo !== 'callout' || a.fotoDettaglio === undefined) return a;
+    const { fotoDettaglio, ...resto } = a;
+    // già rovinata da una sincronizzazione di prima: non c'è più niente da salvare
+    if (!(fotoDettaglio instanceof ArrayBuffer) || fotoDettaglio.byteLength === 0) return resto;
+    const nome = `${a.id}-${impronta(fotoDettaglio)}.jpg`;
+    dettagli.set(nome, fotoDettaglio);
+    return { ...resto, dettaglioFile: nome };
+  });
+  return { annotazioni, dettagli };
+}
+
+/**
+ * Rimette al loro posto le foto dei dettagli. Se il file non si trova si tiene
+ * quella che c'è già qui (`locale`): mai un riquadro vuoto al posto di una foto.
+ */
+export async function riattaccaDettagli(
+  ann: AnnotazioneEsportata[],
+  leggi: (nome: string) => Promise<ArrayBuffer | null>,
+  locale: (id: string) => Promise<Annotazione | undefined>
+): Promise<Annotazione[]> {
+  const esito: Annotazione[] = [];
+  for (const a of ann) {
+    const { dettaglioFile, ...pulita } = a;
+    if (pulita.tipo !== 'callout') {
+      esito.push(pulita as Annotazione);
+      continue;
+    }
+    // un indice o un backup di prima porta `{}`: quello non è una foto
+    const { fotoDettaglio: _vuota, ...resto } = pulita;
+    const vecchioFormato = pulita.fotoDettaglio !== undefined;
+    let dati: ArrayBuffer | null = dettaglioFile ? await leggi(dettaglioFile) : null;
+    if (!dati && (dettaglioFile || vecchioFormato)) {
+      const qui = await locale(a.id);
+      const sua = qui?.tipo === 'callout' ? qui.fotoDettaglio : undefined;
+      dati = sua instanceof ArrayBuffer ? sua : null;
+    }
+    esito.push(dati ? { ...resto, fotoDettaglio: dati } : resto);
+  }
+  return esito;
+}
+
+/** i metadati di tutte le foto, una per volta: i pixel di un archivio intero in memoria non ci stanno */
+export async function metadatiFoto(): Promise<MetaFoto[]> {
+  const esito: MetaFoto[] = [];
+  await db.foto.each(({ origine: _o, miniatura: _m, ...resto }) => {
+    esito.push(resto);
+  });
+  return esito;
+}
+
 /**
  * Callback di avanzamento: messaggio per l'utente e, quando è nota, la
  * frazione completata (0..1) della fase in corso, per la barra di progresso.
@@ -29,8 +107,8 @@ interface ManifestBackup {
   cartelle: Cartella[];
   progetti: Progetto[];
   /** metadati foto senza i dati binari (salvati come file nello zip) */
-  foto: Array<Omit<Foto, 'origine' | 'miniatura'>>;
-  annotazioni: Annotazione[];
+  foto: MetaFoto[];
+  annotazioni: AnnotazioneEsportata[];
   impostazioni: Impostazioni | null;
   /** dalla versione 2 */
   clienti?: Cliente[];
@@ -63,6 +141,8 @@ export async function esportaBackup(avanzamento?: Avanzamento): Promise<Blob> {
       db.porte.toArray()
     ]);
 
+  // le foto dei dettagli sono byte: nello zip stanno come file, non nel JSON
+  const staccate = staccaDettagli(annotazioni);
   const manifest: ManifestBackup = {
     app: 'sopralluoghi',
     versione: VERSIONE_BACKUP,
@@ -70,7 +150,7 @@ export async function esportaBackup(avanzamento?: Avanzamento): Promise<Blob> {
     cartelle,
     progetti,
     foto: foto.map(({ origine: _o, miniatura: _m, ...resto }) => resto),
-    annotazioni,
+    annotazioni: staccate.annotazioni,
     impostazioni: impostazioni ?? null,
     clienti,
     // il PDF del piano di taglio è un Blob: dentro un JSON diventerebbe un
@@ -89,6 +169,7 @@ export async function esportaBackup(avanzamento?: Avanzamento): Promise<Blob> {
     zip.file(`foto/${f.id}.jpg`, f.origine);
     zip.file(`miniature/${f.id}.jpg`, f.miniatura);
   }
+  for (const [nome, dati] of staccate.dettagli) zip.file(`dettagli/${nome}`, dati);
   avanzamento?.('Compressione…', 0);
   return zip.generateAsync(
     { type: 'blob', compression: 'STORE' }, // i JPEG sono già compressi
@@ -161,10 +242,16 @@ export async function importaBackup(
   // Durante la sincronizzazione automatica la sessione cloud locale (token,
   // userId, impostazioni di sync) NON deve essere sovrascritta dal backup di
   // un altro dispositivo: la preserviamo e la reinnestiamo nelle impostazioni.
-  let cloudLocale: ConfigCloud | null = null;
-  if (opzioni?.preservaSessioneCloud) {
-    cloudLocale = (await db.impostazioni.get('app'))?.cloud ?? null;
-  }
+  // Vale anche per il ripristino da file: il permesso di accesso cambia a ogni
+  // sincronizzazione, e quello di un backup di ieri non è più buono — dopo il
+  // ripristino il cloud rispondeva «accesso scaduto». Quello del backup serve
+  // solo a chi qui non ne ha nessuno (telefono nuovo).
+  const cloudLocale: ConfigCloud | null = (await db.impostazioni.get('app'))?.cloud ?? null;
+  const annotazioni = await riattaccaDettagli(
+    manifest.annotazioni,
+    async (nome) => (await zip.file(`dettagli/${nome}`)?.async('arraybuffer')) ?? null,
+    (id) => db.annotazioni.get(id)
+  );
 
   avanzamento?.('Scrittura nel database…');
   await db.transaction(
@@ -185,12 +272,10 @@ export async function importaBackup(
       await db.cartelle.bulkPut(manifest.cartelle);
       await db.progetti.bulkPut(manifest.progetti);
       await db.foto.bulkPut(fotoComplete);
-      await db.annotazioni.bulkPut(manifest.annotazioni);
+      await db.annotazioni.bulkPut(annotazioni);
       if (manifest.impostazioni) {
-        const imp = opzioni?.preservaSessioneCloud
-          ? { ...manifest.impostazioni, cloud: cloudLocale }
-          : manifest.impostazioni;
-        await db.impostazioni.put(imp);
+        const cloud = opzioni?.preservaSessioneCloud ? cloudLocale : (cloudLocale ?? manifest.impostazioni.cloud);
+        await db.impostazioni.put({ ...manifest.impostazioni, cloud });
       }
       // presenti dalla versione 2 del backup
       if (manifest.clienti) await db.clienti.bulkPut(manifest.clienti);
@@ -208,7 +293,7 @@ export async function importaBackup(
     cartelle: manifest.cartelle.length,
     progetti: manifest.progetti.length,
     foto: fotoComplete.length,
-    annotazioni: manifest.annotazioni.length
+    annotazioni: annotazioni.length
   };
 }
 
@@ -225,8 +310,8 @@ export interface IndiceArchivio {
   cartelle: Cartella[];
   progetti: Progetto[];
   /** metadati foto senza i dati binari (origine/miniatura sono oggetti separati) */
-  foto: Array<Omit<Foto, 'origine' | 'miniatura'>>;
-  annotazioni: Annotazione[];
+  foto: MetaFoto[];
+  annotazioni: AnnotazioneEsportata[];
   clienti: Cliente[];
   preventivi: Preventivo[];
   /** dalla versione 3 */
@@ -244,7 +329,7 @@ export async function costruisciIndice(): Promise<IndiceArchivio> {
     await Promise.all([
       db.cartelle.toArray(),
       db.progetti.toArray(),
-      db.foto.toArray(),
+      metadatiFoto(),
       db.annotazioni.toArray(),
       db.impostazioni.get('app'),
       db.clienti.toArray(),
@@ -259,8 +344,8 @@ export async function costruisciIndice(): Promise<IndiceArchivio> {
     aggiornatoIl: Date.now(),
     cartelle,
     progetti,
-    foto: foto.map(({ origine: _o, miniatura: _m, ...resto }) => resto),
-    annotazioni,
+    foto,
+    annotazioni: staccaDettagli(annotazioni).annotazioni,
     clienti,
     preventivi,
     // come nel backup: il Blob del PDF non viaggia, si rigenera
@@ -273,25 +358,46 @@ export async function costruisciIndice(): Promise<IndiceArchivio> {
 }
 
 /**
+ * I RECORD DEL CLOUD DA SCRIVERE QUI: quelli che mancano, e quelli più recenti.
+ *
+ * Prima si scriveva sopra tutto senza guardare le date. L'indice sul cloud è
+ * quello della sincronizzazione PRECEDENTE: ogni correzione fatta dopo —
+ * misure, nomi, porte, piani di taglio — tornava com'era, e subito dopo
+ * veniva ricaricata sul cloud la versione vecchia. Adesso vince la più
+ * recente; a parità resta quella di qui. Una cosa eliminata su questo
+ * dispositivo non torna, a meno che altrove non l'abbiano toccata dopo.
+ */
+async function daScrivere<T extends { id: string }>(
+  tabella: Table<T, string>,
+  remoti: T[] | undefined,
+  data: (r: T) => number | undefined,
+  buttati: Map<string, number>
+): Promise<T[]> {
+  if (!remoti?.length) return [];
+  const locali = await tabella.bulkGet(remoti.map((r) => r.id));
+  return remoti.filter((r, i) => {
+    const qui = locali[i];
+    if (!qui) return (buttati.get(r.id) ?? -1) < (data(r) ?? 0);
+    return (data(r) ?? 0) > (data(qui) ?? 0);
+  });
+}
+
+/** quando sono cambiate le annotazioni di una foto (nelle foto di prima: la foto) */
+export const dataAnnotazioni = (f: Pick<Foto, 'annotateIl' | 'modificataIl'>): number =>
+  f.annotateIl ?? f.modificataIl;
+
+/**
  * Unisce i metadati dell'indice remoto nell'archivio locale (per id, senza
- * cancellare), preservando la sessione cloud locale. I binari e i metadati
- * delle nuove foto sono gestiti dal chiamante (vedi sincronizzazione).
+ * cancellare), preservando la sessione cloud locale. Foto e annotazioni le
+ * unisce il chiamante, foto per foto (vedi sincronizzazione).
  */
 export async function applicaMetadati(indice: IndiceArchivio): Promise<void> {
-  const impLocale = await db.impostazioni.get('app');
-  const cloudLocale = impLocale?.cloud ?? null;
-  // Le impostazioni remote si applicano solo se più recenti di quelle locali,
-  // così la sincronizzazione non sovrascrive modifiche locali non ancora
-  // inviate. La sessione cloud resta sempre quella locale.
-  const impRemoteNuove =
-    !!indice.impostazioni &&
-    (indice.impostazioni.modificatoIl ?? 0) > (impLocale?.modificatoIl ?? 0);
+  const buttati = eliminati();
   await db.transaction(
     'rw',
     [
       db.cartelle,
       db.progetti,
-      db.annotazioni,
       db.impostazioni,
       db.clienti,
       db.preventivi,
@@ -300,16 +406,19 @@ export async function applicaMetadati(indice: IndiceArchivio): Promise<void> {
       db.porte
     ],
     async () => {
-      await db.cartelle.bulkPut(indice.cartelle);
-      await db.progetti.bulkPut(indice.progetti);
-      await db.annotazioni.bulkPut(indice.annotazioni);
-      if (indice.clienti) await db.clienti.bulkPut(indice.clienti);
-      if (indice.preventivi) await db.preventivi.bulkPut(indice.preventivi);
-      if (indice.nesting) await db.nesting.bulkPut(indice.nesting);
-      if (indice.disegni) await db.disegni.bulkPut(indice.disegni);
-      if (indice.porte) await db.porte.bulkPut(indice.porte);
-      if (impRemoteNuove) {
-        await db.impostazioni.put({ ...indice.impostazioni!, cloud: cloudLocale });
+      const impLocale = await db.impostazioni.get('app');
+      const modificato = (r: { modificatoIl: number }) => r.modificatoIl;
+      await db.cartelle.bulkPut(await daScrivere(db.cartelle, indice.cartelle, (c) => c.modificataIl, buttati));
+      await db.progetti.bulkPut(await daScrivere(db.progetti, indice.progetti, modificato, buttati));
+      await db.clienti.bulkPut(await daScrivere(db.clienti, indice.clienti, modificato, buttati));
+      await db.preventivi.bulkPut(await daScrivere(db.preventivi, indice.preventivi, modificato, buttati));
+      await db.nesting.bulkPut(await daScrivere(db.nesting, indice.nesting, modificato, buttati));
+      await db.disegni.bulkPut(await daScrivere(db.disegni, indice.disegni, modificato, buttati));
+      await db.porte.bulkPut(await daScrivere(db.porte, indice.porte, modificato, buttati));
+      // Le impostazioni remote si applicano solo se più recenti di quelle
+      // locali. La sessione cloud resta sempre quella locale.
+      if (indice.impostazioni && (indice.impostazioni.modificatoIl ?? 0) > (impLocale?.modificatoIl ?? 0)) {
+        await db.impostazioni.put({ ...indice.impostazioni, cloud: impLocale?.cloud ?? null });
       }
     }
   );

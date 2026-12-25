@@ -371,6 +371,15 @@ export interface Foto {
    * virgola — e questi si aggiungono: ogni misura sceglie il piano più vicino.
    */
   piani?: PianoProspettiva[];
+  /**
+   * Quando sono cambiate le ANNOTAZIONI, e quando i PIXEL (volti cancellati,
+   * foglio della porta rifatto). Servono alla sincronizzazione, che confronta
+   * le tre cose separatamente: spostare una foto di sezione su un telefono non
+   * deve portarsi via le misure corrette sull'altro. Assenti nelle foto di
+   * prima: per le annotazioni vale `modificataIl`.
+   */
+  annotateIl?: number;
+  pixelIl?: number;
   /** Ordine di presentazione nel progetto e nel PDF */
   ordine: number;
   /** Sezione del progetto a cui appartiene la foto (es. Piano 1); assente = nessuna */

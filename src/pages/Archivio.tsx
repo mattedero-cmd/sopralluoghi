@@ -197,7 +197,12 @@ export function Archivio({ cartellaId }: { cartellaId: string | null }) {
             const contenuto = await contenutoCartella(c.id);
             setConferma({
               titolo: `Eliminare la cartella "${c.nome}"?`,
-              messaggio: `Verranno eliminati definitivamente ${contenuto.progetti} progetti e ${contenuto.foto} foto con tutte le annotazioni.\nL'operazione NON è annullabile.`,
+              messaggio:
+                `Verranno eliminati definitivamente ${contenuto.progetti} ${contenuto.progetti === 1 ? 'progetto' : 'progetti'} e ${contenuto.foto} foto con tutte le annotazioni.` +
+                (contenuto.allegati > 0
+                  ? `\n${contenuto.allegati === 1 ? 'Il piano di taglio (o disegno) che c’è dentro non si elimina: sale' : `I ${contenuto.allegati} piani di taglio e disegni che ci sono dentro non si eliminano: salgono`} nella cartella sopra.`
+                  : '') +
+                "\nL'operazione NON è annullabile.",
               onConferma: () => void eliminaCartella(c.id)
             });
           }

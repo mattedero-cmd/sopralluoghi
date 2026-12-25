@@ -235,6 +235,36 @@ export function famigliaDi(a: Annotazione): string {
   return g || a.id;
 }
 
+/**
+ * LA FAMIGLIA DENTRO IL SUO PROGETTO, forma per forma (id → chiave).
+ *
+ * Il gruppo da solo non basta: duplicando un sopralluogo le forme copiate
+ * tenevano lo stesso gruppo di quelle di partenza, e guardando tutto
+ * l'archivio le due finestre diventavano una famiglia sola — i pezzi finivano
+ * tutti in un progetto e l'altro restava senza. Una misura vale nel progetto
+ * che ne ha l'originale; solo una copia che qui l'originale non ce l'ha (un
+ * richiamo da un altro progetto, com'era possibile una volta) legge da quello
+ * di casa sua.
+ */
+export function chiaviFamiglia(voci: Array<{ a: Annotazione; progettoId: string }>): Map<string, string> {
+  const conOriginale = new Map<string, Set<string>>();
+  for (const { a, progettoId } of voci) {
+    if (eCopiaEtichetta(a)) continue;
+    const g = famigliaDi(a);
+    const progetti = conOriginale.get(g);
+    if (progetti) progetti.add(progettoId);
+    else conOriginale.set(g, new Set([progettoId]));
+  }
+  const chiavi = new Map<string, string>();
+  for (const { a, progettoId } of voci) {
+    const g = famigliaDi(a);
+    const progetti = conOriginale.get(g);
+    const casa = !progetti || progetti.has(progettoId) ? progettoId : [...progetti].sort()[0];
+    chiavi.set(a.id, `${casa}\u0000${g}`);
+  }
+  return chiavi;
+}
+
 /** true se la forma è una copia "solo etichetta" (non l'originale misurato) */
 export function eCopiaEtichetta(a: Annotazione): boolean {
   return a.tipo === 'quotaPoligono' && a.soloEtichetta === true;
@@ -281,10 +311,12 @@ export function numeriProgetto(
     }
   });
 
-  // 3. raggruppa in FAMIGLIE globali (anche tra foto/cartelle diverse)
+  // 3. raggruppa in FAMIGLIE (anche tra foto e sezioni diverse), ognuna
+  //    dentro il suo progetto
+  const chiavi = chiaviFamiglia(voci);
   const famiglie = new Map<string, Voce[]>();
   for (const v of voci) {
-    const k = famigliaDi(v.a);
+    const k = chiavi.get(v.a.id) ?? famigliaDi(v.a);
     if (!famiglie.has(k)) famiglie.set(k, []);
     famiglie.get(k)!.push(v);
   }

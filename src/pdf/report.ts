@@ -30,6 +30,7 @@ import {
   eSpeculare,
   SEGNO_SPECULARE,
   eFormaEtichettabile,
+  chiaviFamiglia,
   famigliaDi,
   numeriProgetto,
   percorsoDellaFoto,
@@ -135,6 +136,16 @@ interface ContestoGlobale {
   originaleFamiglia: Map<string, { forma: Annotazione; foto: Foto }>;
   /** tutti i membri (originale + copie) di ogni famiglia */
   membriFamiglia: Map<string, Annotazione[]>;
+  /** la famiglia di ogni forma, dentro il suo progetto (vedi `chiaviFamiglia`) */
+  famiglia: Map<string, string>;
+  /** il progetto di ogni foto */
+  progettoFoto: Map<string, string>;
+  /**
+   * Le foto che stanno in questo documento; assente = tutte. Scegliendo solo
+   * alcune foto, quantità e distinta contano le ripetizioni che si vedono: se
+   * no il documento parlava di elementi che non c'erano, o li perdeva.
+   */
+  incluse?: Set<string>;
 }
 
 async function caricaContestoGlobale(): Promise<ContestoGlobale> {
@@ -163,10 +174,14 @@ async function caricaContestoGlobale(): Promise<ContestoGlobale> {
     (id) => percorsoFoto.get(id) ?? []
   );
 
+  const progettoFoto = new Map(foto.map((f) => [f.id, f.progettoId]));
+  const famiglia = chiaviFamiglia(
+    ann.filter(eFormaEtichettabile).map((a) => ({ a, progettoId: progettoFoto.get(a.fotoId) ?? '' }))
+  );
   const membriFamiglia = new Map<string, Annotazione[]>();
   for (const a of ann) {
     if (!eFormaEtichettabile(a)) continue;
-    const k = famigliaDi(a);
+    const k = famiglia.get(a.id) ?? famigliaDi(a);
     if (!membriFamiglia.has(k)) membriFamiglia.set(k, []);
     membriFamiglia.get(k)!.push(a);
   }
@@ -176,7 +191,22 @@ async function caricaContestoGlobale(): Promise<ContestoGlobale> {
     const f = fotoDi.get(orig.fotoId);
     if (f) originaleFamiglia.set(k, { forma: orig, foto: f });
   }
-  return { numeri, percorsoFoto, originaleFamiglia, membriFamiglia };
+  return { numeri, percorsoFoto, originaleFamiglia, membriFamiglia, famiglia, progettoFoto };
+}
+
+/**
+ * I membri di una famiglia che contano per la foto `fotoId`: quelli dello
+ * stesso progetto, nella stessa cartella/sezione, fra le foto del documento.
+ */
+function membriVicini(ctx: ContestoGlobale, famKey: string, fotoId: string, percorso: string[]): Annotazione[] {
+  const chiave = percorso.join('\u0000');
+  const progetto = ctx.progettoFoto.get(fotoId);
+  return (ctx.membriFamiglia.get(famKey) ?? []).filter(
+    (m) =>
+      ctx.progettoFoto.get(m.fotoId) === progetto &&
+      (!ctx.incluse || ctx.incluse.has(m.fotoId)) &&
+      (ctx.percorsoFoto.get(m.fotoId) ?? []).join('\u0000') === chiave
+  );
 }
 
 /** codice locale (badge sulla foto, es. A1.2) di una forma nel contesto globale */
@@ -203,11 +233,9 @@ function teliSpeculari(teli: PannelloTaglio[] | undefined): PannelloTaglio[] | u
     }));
 }
 
-/** elenco dei codici delle copie di una famiglia DENTRO un percorso (cartella) */
-function codiciCopie(ctx: ContestoGlobale, famKey: string, percorso: string[]): string[] {
-  const chiave = percorso.join(' ');
-  return (ctx.membriFamiglia.get(famKey) ?? [])
-    .filter((m) => (ctx.percorsoFoto.get(m.fotoId) ?? []).join(' ') === chiave)
+/** elenco dei codici delle copie di una famiglia, fra quelle che contano qui */
+function codiciCopie(ctx: ContestoGlobale, famKey: string, fotoId: string, percorso: string[]): string[] {
+  return membriVicini(ctx, famKey, fotoId, percorso)
     .map((m) => ({ m, sub: ctx.numeri.get(m.id)?.sub ?? 0 }))
     .sort((x, y) => x.sub - y.sub)
     .map(({ m }) => codiceCompletoForma(percorso, codiceLocaleForma(m, ctx.numeri)));
@@ -280,6 +308,7 @@ export async function generaReportPdf(
   const percorso = percorsoEtichette(progetto, cartelle);
   // numerazione/misure coerenti su tutto l'archivio (richiami tra foto e cartelle)
   const ctx = await caricaContestoGlobale();
+  ctx.incluse = new Set(fotoList.map((f) => f.id));
 
   const immagini: Record<string, string> = {};
   for (let i = 0; i < fotoList.length; i++) {
@@ -999,7 +1028,7 @@ function righeMisureFoto(
   for (const a of [...annotazioni].sort((x, y) => x.zIndex - y.zIndex)) {
     materiale =
       a.tipo === 'quotaPoligono'
-        ? (ctx.originaleFamiglia.get(famigliaDi(a))?.forma.materialeId ?? a.materialeId)
+        ? (ctx.originaleFamiglia.get(ctx.famiglia.get(a.id) ?? famigliaDi(a))?.forma.materialeId ?? a.materialeId)
         : a.materialeId;
     // Le misure lineari semplici (quota) restano disegnate sulla foto ma non
     // vengono mai trascritte nel PDF come voci separate (scelta di progetto).
@@ -1073,7 +1102,7 @@ function righeMisureFoto(
     } else if (a.tipo === 'quotaPoligono') {
       const infoFam = numeri.get(a.id);
       // la MISURA è sempre quella dell'ORIGINALE della famiglia (fonte unica)
-      const famKey = famigliaDi(a);
+      const famKey = ctx.famiglia.get(a.id) ?? famigliaDi(a);
       const orig = ctx.originaleFamiglia.get(famKey);
       const formaMis = orig && orig.forma.tipo === 'quotaPoligono' ? orig.forma : a;
       const fotoMis = orig?.foto ?? foto;
@@ -1104,9 +1133,7 @@ function righeMisureFoto(
          * famiglia in dritte e speculari, e scrive la riga il primo membro di
          * ciascun gruppo.
          */
-        const inCartella = (ctx.membriFamiglia.get(famKey) ?? []).filter(
-          (m) => (ctx.percorsoFoto.get(m.fotoId) ?? []).join(' ') === percorso.join(' ')
-        );
+        const inCartella = membriVicini(ctx, famKey, a.fotoId, percorso);
         const subDi = (m: Annotazione) => ctx.numeri.get(m.id)?.sub ?? 1;
         const gruppo = inCartella
           .filter((m) => eSpeculare(m) === eSpeculare(a))
@@ -1135,7 +1162,7 @@ function righeMisureFoto(
           riga.quantita = gruppo.length; // copie di questo verso in cartella
           if (!specchiata) {
             riga.codice = codiceCompletoForma(percorso, base); // "A1" senza sotto-indice
-            riga.collegati = codiciCopie(ctx, famKey, percorso).filter(
+            riga.collegati = codiciCopie(ctx, famKey, a.fotoId, percorso).filter(
               (c) => !c.endsWith(SEGNO_SPECULARE)
             );
           }

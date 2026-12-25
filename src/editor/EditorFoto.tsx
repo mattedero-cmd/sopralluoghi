@@ -67,6 +67,7 @@ import {
   portaMateriale,
   predefinitiTeli
 } from '../utils/preset';
+import { dividiFamiglie } from '../utils/famiglie';
 import { SceltaMateriale } from '../components/MaterialiLavoro';
 import { nomeMaterialiPorta, postiPorta } from '../utils/porteMateriali';
 import { StageEditor, type ModalitaVincolo, type Strumento } from './StageEditor';
@@ -1539,7 +1540,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
     const segs = segmentiPoligono(poli);
     const nuovi = segs.filter((_, i) => i !== indice);
     if (nuovi.length === 0) {
-      commit(annotazioni.filter((a) => a.id !== poli.id));
+      commit(senzaForma(annotazioni, poli.id));
       setSelezioneId(null);
       return;
     }
@@ -3140,10 +3141,36 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
     );
   };
 
+  /**
+   * LE ANNOTAZIONI SENZA UNA FORMA, con le sue copie sistemate.
+   *
+   * Una misura ripetuta sta scritta solo sull'originale: cancellandolo, le
+   * copie restavano codici senza misura e sparivano dal piano di taglio. Una
+   * di loro prende il suo posto — fra quelle di questa foto, se ce n'è, se no
+   * su un'altra del sopralluogo — e lo si dice.
+   */
+  const senzaForma = (lista: Annotazione[], id: string): Annotazione[] => {
+    const via = lista.find((a) => a.id === id);
+    const resto = lista.filter((a) => a.id !== id);
+    if (via?.tipo !== 'quotaPoligono' || via.soloEtichetta) return resto;
+    const dritta = (a: Annotazione) =>
+      a.tipo === 'quotaPoligono' && !a.speculare && famigliaDi(a) === famigliaDi(via);
+    const altrove = (annotazioniProgetto ?? []).filter((a) => a.fotoId !== fotoId);
+    const { restano } = dividiFamiglie([via], resto.some(dritta) ? resto : [...resto, ...altrove], {
+      nuovoGruppo: nuovoId,
+      fotoDi: () => foto ?? null
+    });
+    if (restano.length === 0) return resto;
+    for (const a of restano) if (a.fotoId !== fotoId) void salvaAnnotazione(a);
+    mostraToast('info', 'La misura era ripetuta: l’ha presa una delle sue copie, che resta nel piano di taglio.');
+    const qui = new Map(restano.map((a) => [a.id, a]));
+    return resto.map((a) => qui.get(a.id) ?? a);
+  };
+
   const eliminaSelezionata = () => {
     if (!annotazioni || !selezioneId) return;
     const via = annotazioni.find((a) => a.id === selezioneId);
-    commit(annotazioni.filter((a) => a.id !== selezioneId));
+    commit(senzaForma(annotazioni, selezioneId));
     setSelezioneId(null);
     if (via?.tipo === 'etichetta' && via.portaId) void chiediSeEliminarePorta(via.portaId, via.id);
   };
@@ -6307,7 +6334,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
               }
               onRicostruisci={foto.ePianta ? () => void ricostruisciPianta(poli) : undefined}
               onElimina={() => {
-                commit(annotazioni.filter((a) => a.id !== poli.id));
+                commit(senzaForma(annotazioni, poli.id));
                 setSelezioneId(null);
                 setQuotaInModifica(null);
               }}
@@ -6455,7 +6482,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
             const r = eliminaLatoRichiudi(poli.punti, segs, edgeIdx, poli.origine);
             if (!r) {
               // scenderebbe sotto i 3 vertici → si elimina l'intera forma
-              commit(annotazioni.filter((a) => a.id !== poli.id));
+              commit(senzaForma(annotazioni, poli.id));
               setSelezioneId(null);
               setQuotaInModifica(null);
               return;
@@ -6581,7 +6608,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
               onElimina={() => {
                 const nuovi = segs.filter((_, i) => i !== rif.indice);
                 if (nuovi.length === 0) {
-                  commit(annotazioni.filter((a) => a.id !== poli.id));
+                  commit(senzaForma(annotazioni, poli.id));
                   setSelezioneId(null);
                   setQuotaInModifica(null);
                 } else {

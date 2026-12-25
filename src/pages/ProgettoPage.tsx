@@ -30,7 +30,8 @@ import {
   salvaDisegno,
   salvaNesting,
   spostaFotoInProgetto,
-  spostaSezioneInProgetto
+  spostaSezioneInProgetto,
+  type EsitoTrasloco
 } from '../db/repository';
 import { nuovoId } from '../utils/id';
 import { ESPOSIZIONI, SIGLA_ESPOSIZIONE, type Sezione } from '../db/types';
@@ -73,6 +74,27 @@ import { portaMateriale, riassuntoPreset } from '../utils/preset';
  * questa sessione e basta, e non deve sopravvivere alla chiusura dell'app.
  */
 const SEGNO_PANORAMICA = 'panoramica-aperta-su';
+
+/** cos'altro è successo spostando o copiando delle foto in un altro sopralluogo */
+function raccontaTrasloco(e: EsitoTrasloco): string {
+  const frasi: string[] = [];
+  if (e.porte > 0) {
+    frasi.push(e.porte === 1 ? 'È andata con loro anche la porta rilevata.' : `Sono andate con loro anche ${e.porte} porte rilevate.`);
+  }
+  if (e.materialiMancanti.length > 0) {
+    frasi.push(
+      `Di là non c’è ${e.materialiMancanti.map((m) => `«${m}»`).join(', ')}: quelle forme restano senza materiale finché non lo aggiungi al preset.`
+    );
+  }
+  if (e.legamiSciolti > 0) {
+    frasi.push(
+      e.legamiSciolti === 1
+        ? 'Un collegamento fra foto si è sciolto: le foto restano, il legame no.'
+        : `${e.legamiSciolti} collegamenti fra foto si sono sciolti: le foto restano, i legami no.`
+    );
+  }
+  return frasi.length ? ` ${frasi.join(' ')}` : '';
+}
 
 export function ProgettoPage({ id }: { id: string }) {
   const progetto = useLiveQuery(() => db.progetti.get(id), [id]);
@@ -881,9 +903,8 @@ export function ProgettoPage({ id }: { id: string }) {
       mostraToast(
         'successo',
         `Foto spostata in "${arrivo.nome}".` +
-          (esito.legamiSciolti > 0
-            ? ` ${esito.legamiSciolti} collegamento${esito.legamiSciolti === 1 ? '' : 'i'} fra foto si è sciolto: le foto restano, il legame no.`
-            : '')
+          raccontaTrasloco(esito),
+        esito.materialiMancanti.length ? 9000 : 4000
       );
     } catch (e) {
       mostraToast('errore', e instanceof Error ? e.message : 'Spostamento non riuscito.');
@@ -907,9 +928,8 @@ export function ProgettoPage({ id }: { id: string }) {
         esito.foto === 0
           ? 'Non c’era nessuna foto da spostare.'
           : `${esito.foto} ${esito.foto === 1 ? 'foto' : 'foto'} ${verbo} in "${arrivo?.nome ?? 'il sopralluogo'}".` +
-            (esito.legamiSciolti > 0
-              ? ` ${esito.legamiSciolti} collegamento${esito.legamiSciolti === 1 ? '' : 'i'} fra foto si è sciolto.`
-              : '')
+            raccontaTrasloco(esito),
+        esito.materialiMancanti.length ? 9000 : 4000
       );
     } catch (e) {
       mostraToast('errore', e instanceof Error ? e.message : 'Operazione non riuscita.');
