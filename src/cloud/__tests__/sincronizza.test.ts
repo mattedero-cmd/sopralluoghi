@@ -7,7 +7,7 @@ import { db } from '../../db/db';
 import * as R from '../../db/repository';
 import { esportaBackup, importaBackup } from '../../db/backup';
 import { sincronizza } from '../sincronizzazione';
-import { IMPOSTAZIONI_DEFAULT, type Annotazione, type Callout, type Foto, type QuotaPoligono } from '../../db/types';
+import { IMPOSTAZIONI_DEFAULT, type Annotazione, type Callout, type Foto, type Impostazioni, type QuotaPoligono } from '../../db/types';
 
 /**
  * LA SINCRONIZZAZIONE NON DEVE PORTARE VIA NIENTE.
@@ -205,6 +205,97 @@ describe('due telefoni', () => {
     await sincronizza();
     const g = (await db.foto.get(f.id))!;
     expect([g.sezioneId, g.etichetta, testo(g.origine)]).toEqual([undefined, undefined, 'VOLTO-CANCELLATO']);
+  });
+});
+
+describe('le impostazioni', () => {
+  const dati = async () => {
+    const i = await R.leggiImpostazioni();
+    return [i.professionista.nome, i.fiscale.regime, i.pdf.pieDiPagina].join(' · ');
+  };
+  const scriviDati = async () => {
+    const i = await R.leggiImpostazioni();
+    await R.salvaImpostazioni({
+      ...i,
+      professionista: { ...i.professionista, nome: 'Anna' },
+      fiscale: { ...i.fiscale, regime: 'ordinario' },
+      pdf: { ...i.pdf, pieDiPagina: 'P.IVA 1' }
+    });
+  };
+  const cloud = () => ({ url: 'https://x', anonKey: 'k', email: 'e', refreshToken: valido, userId: 'u', ultimoBackup: null });
+  /** il telefono nuovo: vuoto, e nelle Impostazioni si scrive solo il collegamento al cloud */
+  const telefonoNuovo = async () => {
+    await prendi(null);
+    await db.impostazioni.clear();
+    await R.salvaImpostazioni({ cloud: cloud() });
+  };
+  /** si torna sul telefono messo da parte, con le SUE impostazioni e l'accesso ancora buono */
+  const riprendi = async (a: Archivio) => {
+    await prendi(a);
+    const sue = a.dati.impostazioni[0] as Impostazioni;
+    await db.impostazioni.put({ ...sue, cloud: { ...sue.cloud!, refreshToken: valido } });
+  };
+
+  it('collegare un telefono nuovo non azzera i dati professionali', async () => {
+    await scriviDati();
+    await sincronizza();
+    const uno = await mettiDaParte();
+    await attendi();
+    await telefonoNuovo();
+    await sincronizza();
+    expect(await dati()).toBe('Anna · ordinario · P.IVA 1');
+    await riprendi(uno);
+    await sincronizza();
+    expect(await dati()).toBe('Anna · ordinario · P.IVA 1');
+  });
+
+  it('e se lì si era già scritto qualcosa si aggiunge al resto, su tutti e due', async () => {
+    await scriviDati();
+    await sincronizza();
+    const uno = await mettiDaParte();
+    await attendi();
+    await telefonoNuovo();
+    await R.salvaImpostazioni((i) => ({ unitaDefault: 'mm', professionista: { ...i.professionista, telefono: '333' } }));
+    await sincronizza();
+    const tutto = async () => `${await dati()} · ${(await R.leggiImpostazioni()).professionista.telefono} · ${(await R.leggiImpostazioni()).unitaDefault}`;
+    expect(await tutto()).toBe('Anna · ordinario · P.IVA 1 · 333 · mm');
+    const due = await mettiDaParte();
+    await riprendi(uno);
+    await sincronizza();
+    expect(await tutto()).toBe('Anna · ordinario · P.IVA 1 · 333 · mm');
+    // da qui in poi vince l'ultima modifica, anche quando si svuota un campo
+    await attendi();
+    await R.salvaImpostazioni((i) => ({ pdf: { ...i.pdf, pieDiPagina: '' } }));
+    await sincronizza();
+    await riprendi(due);
+    await sincronizza();
+    expect(await tutto()).toBe('Anna · ordinario ·  · 333 · mm');
+  });
+
+  it('scrivere un campo mentre si sincronizza non rimette l’accesso già usato', async () => {
+    const prima = await R.leggiImpostazioni();
+    const giro = sincronizza();
+    await vi.waitFor(async () => expect((await R.leggiImpostazioni()).cloud!.refreshToken).not.toBe(prima.cloud!.refreshToken));
+    await R.salvaImpostazioni({ professionista: { ...prima.professionista, telefono: '333' } });
+    await giro;
+    await sincronizza();
+    expect((await R.leggiImpostazioni()).professionista.telefono).toBe('333');
+  });
+
+  it('un accesso scaduto dice che cosa fare', async () => {
+    await db.impostazioni.put({ ...IMPOSTAZIONI_DEFAULT, cloud: { ...cloud(), refreshToken: 'vecchio' } });
+    await expect(sincronizza()).rejects.toThrow('tocca «Disconnetti»');
+  });
+
+  it('un backup fatto senza averle compilate non svuota quelle di qui', async () => {
+    const vuoto = await esportaBackup();
+    await scriviDati();
+    const pieno = await esportaBackup();
+    await importaBackup(vuoto);
+    expect(await dati()).toBe('Anna · ordinario · P.IVA 1');
+    await db.impostazioni.clear();
+    await importaBackup(pieno);
+    expect(await dati()).toBe('Anna · ordinario · P.IVA 1');
   });
 });
 

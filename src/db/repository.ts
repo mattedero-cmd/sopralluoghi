@@ -1,7 +1,5 @@
 import { db } from './db';
 import {
-  IMPOSTAZIONI_DEFAULT,
-  MIRINO_DEFAULT,
   type Annotazione,
   type Cartella,
   type Cliente,
@@ -33,6 +31,7 @@ import { alberatura } from '../utils/cartelle';
 import { dividiFamiglie, famiglieCopiate } from '../utils/famiglie';
 import { eCopiaEtichetta, famigliaDi } from '../geometry/nomenclatura';
 import { segnaEliminati } from './eliminati';
+import { completaImpostazioni, stesseImpostazioni } from './impostazioni';
 import { fotoLeggere } from './fotoLeggere';
 import { blobMiniatura, blobOrigine } from '../utils/image';
 import { inizioSalvataggio, fineSalvataggio } from '../state/saveStatus';
@@ -1468,48 +1467,29 @@ export function totaliPreventivo(p: Pick<Preventivo, 'voci' | 'scontoPercento' |
 // ---------------------------------------------------------------------------
 
 export async function leggiImpostazioni(): Promise<Impostazioni> {
-  const i = await db.impostazioni.get('app');
-  if (!i) return IMPOSTAZIONI_DEFAULT;
-  // merge con i default: i campi aggiunti nelle nuove versioni restano validi
-  return {
-    ...IMPOSTAZIONI_DEFAULT,
-    ...i,
-    professionista: { ...IMPOSTAZIONI_DEFAULT.professionista, ...i.professionista },
-    stileDefault: { ...IMPOSTAZIONI_DEFAULT.stileDefault, ...i.stileDefault },
-    fiscale: { ...IMPOSTAZIONI_DEFAULT.fiscale, ...i.fiscale },
-    pdf: { ...IMPOSTAZIONI_DEFAULT.pdf, ...i.pdf },
-    mirino: { ...MIRINO_DEFAULT, ...i.mirino }
-  };
+  return completaImpostazioni(await db.impostazioni.get('app'));
 }
 
-export async function salvaImpostazioni(i: Impostazioni): Promise<void> {
-  const esistente = await db.impostazioni.get('app');
-  // Bump del timestamp solo se cambiano le IMPOSTAZIONI vere e proprie, non la
-  // sola sessione cloud (token, ultimaSync…): così la sincronizzazione propaga
-  // le modifiche dell'utente, ma non considera "nuove" le scritture interne.
-  const cambiate = !esistente || !stesseImpostazioni(esistente, i);
-  const da = cambiate ? { ...i, modificatoIl: ora() } : i;
-  await scrivi('salvare le impostazioni', () => db.impostazioni.put({ ...da, id: 'app' }));
-}
-
-/** Confronta due impostazioni ignorando sessione cloud e timestamp di modifica. */
-function stesseImpostazioni(a: Impostazioni, b: Impostazioni): boolean {
-  const senza = (i: Impostazioni) => {
-    const { cloud: _c, modificatoIl: _m, ...resto } = i;
-    return stabile(resto); // ordine delle chiavi indifferente
-  };
-  return senza(a) === senza(b);
-}
-
-/** Serializzazione deterministica (chiavi ordinate) per confronti robusti. */
-function stabile(v: unknown): string {
-  if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
-  if (Array.isArray(v)) return `[${v.map(stabile).join(',')}]`;
-  const o = v as Record<string, unknown>;
-  return `{${Object.keys(o)
-    .sort()
-    .map((k) => JSON.stringify(k) + ':' + stabile(o[k]))
-    .join(',')}}`;
+/**
+ * Salva le modifiche SOPRA quello che c'è in archivio adesso, in un colpo solo.
+ *
+ * Si riscrivevano tutte le impostazioni lette prima: scrivendo il telefono
+ * mentre si sincronizzava tornava il permesso di accesso già usato, e dalla
+ * volta dopo il cloud rifiutava l'accesso.
+ */
+export async function salvaImpostazioni(
+  modifiche: Partial<Impostazioni> | ((i: Impostazioni) => Partial<Impostazioni>)
+): Promise<void> {
+  await scrivi('salvare le impostazioni', () =>
+    db.transaction('rw', db.impostazioni, async () => {
+      const prima = await leggiImpostazioni();
+      const dopo = { ...prima, ...(typeof modifiche === 'function' ? modifiche(prima) : modifiche), id: 'app' };
+      // La data cambia solo se cambiano le IMPOSTAZIONI vere e proprie, non la
+      // sola sessione cloud (token, ultimaSync…): così la sincronizzazione propaga
+      // le modifiche dell'utente, ma non considera "nuove" le scritture interne.
+      await db.impostazioni.put(stesseImpostazioni(prima, dopo) ? dopo : { ...dopo, modificatoIl: ora() });
+    })
+  );
 }
 
 // ---------------------------------------------------------------------------

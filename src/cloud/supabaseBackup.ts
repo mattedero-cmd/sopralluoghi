@@ -59,6 +59,11 @@ async function richiestaAuth(
     error_description?: string;
     msg?: string;
   };
+  if (grant === 'refresh_token' && risposta.status === 400) {
+    throw new Error(
+      'L’accesso al cloud è scaduto: in Impostazioni, sotto «Backup cloud», tocca «Disconnetti» e rientra con email e password.'
+    );
+  }
   if (!risposta.ok || !dati.access_token || !dati.refresh_token) {
     throw new Error(
       `Accesso al cloud rifiutato: ${dati.error_description ?? dati.msg ?? 'credenziali non valide o sessione scaduta. Ripeti l’accesso.'}`
@@ -76,24 +81,12 @@ export async function accediCloud(email: string, password: string): Promise<void
   const imp = await leggiImpostazioni();
   controllaConfig(imp.cloud);
   const sessione = await richiestaAuth(imp.cloud, 'password', { email, password });
-  await salvaImpostazioni({
-    ...imp,
-    cloud: {
-      ...imp.cloud,
-      email,
-      refreshToken: sessione.refreshToken,
-      userId: sessione.userId
-    }
-  });
+  const cfg = { ...imp.cloud, email, refreshToken: sessione.refreshToken, userId: sessione.userId };
+  await salvaImpostazioni((i) => ({ cloud: { ...i.cloud, ...cfg } }));
 }
 
 export async function disconnettiCloud(): Promise<void> {
-  const imp = await leggiImpostazioni();
-  if (!imp.cloud) return;
-  await salvaImpostazioni({
-    ...imp,
-    cloud: { ...imp.cloud, refreshToken: null, userId: null }
-  });
+  await salvaImpostazioni((i) => (i.cloud ? { cloud: { ...i.cloud, refreshToken: null, userId: null } } : {}));
 }
 
 /** Rinnova la sessione dal refresh token persistito */
@@ -107,11 +100,11 @@ async function sessioneCorrente(): Promise<{ cfg: ConfigCloud; sessione: Session
     refresh_token: imp.cloud.refreshToken
   });
   // il refresh token ruota a ogni uso: si salva il nuovo
-  await salvaImpostazioni({
-    ...imp,
-    cloud: { ...imp.cloud, refreshToken: sessione.refreshToken, userId: sessione.userId }
-  });
-  return { cfg: imp.cloud, sessione };
+  const cfg = imp.cloud;
+  await salvaImpostazioni((i) => ({
+    cloud: { ...(i.cloud ?? cfg), refreshToken: sessione.refreshToken, userId: sessione.userId }
+  }));
+  return { cfg, sessione };
 }
 
 // ---------------------------------------------------------------------------

@@ -2,6 +2,7 @@ import type { Table } from 'dexie';
 import { db } from './db';
 import { eliminati } from './eliminati';
 import type { FotoLeggera } from './fotoLeggere';
+import { compilate, dataImpostazioni, stesseImpostazioni, unisciImpostazioni } from './impostazioni';
 import { alberatura } from '../utils/cartelle';
 import { blobOrigine } from '../utils/image';
 import { apriZip, ScrittoreZip, type LettoreZip } from '../utils/zip';
@@ -307,7 +308,10 @@ async function scriviStruttura(
       await db.progetti.bulkPut(manifest.progetti);
       await db.annotazioni.bulkPut(annotazioni);
       if (manifest.impostazioni) {
-        await db.impostazioni.put({ ...manifest.impostazioni, cloud: sessione(manifest.impostazioni.cloud) });
+        // un backup fatto senza averle mai compilate non svuota quelle di qui
+        const qui = await db.impostazioni.get('app');
+        const imp = qui && !compilate(manifest.impostazioni) ? qui : manifest.impostazioni;
+        await db.impostazioni.put({ ...imp, cloud: sessione(manifest.impostazioni.cloud) });
       }
       // presenti dalla versione 2 del backup
       if (manifest.clienti) await db.clienti.bulkPut(manifest.clienti);
@@ -464,8 +468,17 @@ export async function applicaMetadati(indice: IndiceArchivio): Promise<void> {
       await db.porte.bulkPut(await daScrivere(db.porte, indice.porte, modificato, buttati));
       // Le impostazioni remote si applicano solo se più recenti di quelle
       // locali. La sessione cloud resta sempre quella locale.
-      if (indice.impostazioni && (indice.impostazioni.modificatoIl ?? 0) > (impLocale?.modificatoIl ?? 0)) {
-        await db.impostazioni.put({ ...indice.impostazioni, cloud: impLocale?.cloud ?? null });
+      const remote = indice.impostazioni;
+      const cloud = impLocale?.cloud ?? null;
+      if (!cloud?.ultimaSync && compilate(remote) && compilate(impLocale)) {
+        const unite = unisciImpostazioni(impLocale, remote);
+        await db.impostazioni.put({
+          ...unite,
+          cloud,
+          modificatoIl: stesseImpostazioni(unite, remote) ? remote.modificatoIl : Date.now()
+        });
+      } else if (remote && dataImpostazioni(remote) > dataImpostazioni(impLocale)) {
+        await db.impostazioni.put({ ...remote, cloud });
       }
     }
   );

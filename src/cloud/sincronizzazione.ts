@@ -11,7 +11,7 @@ import {
   type IndiceArchivio
 } from '../db/backup';
 import { eliminati } from '../db/eliminati';
-import { leggiImpostazioni, salvaImpostazioni } from '../db/repository';
+import { salvaImpostazioni } from '../db/repository';
 import { apriContesto, caricaOggetto, elencaNomi, scaricaOggetto, scaricaTesto } from './supabaseBackup';
 import { segnaSincronizzato } from './promemoria';
 import { mantieniSchermoAcceso } from '../utils/schermo';
@@ -216,11 +216,8 @@ async function eseguiSyncInterna(avanzamento?: Avanzamento): Promise<RisultatoSy
   );
 
   // orario dell'ultima sincronizzazione + niente più modifiche in sospeso
-  const imp = await leggiImpostazioni();
   const adesso = Date.now();
-  if (imp.cloud) {
-    await salvaImpostazioni({ ...imp, cloud: { ...imp.cloud, ultimaSync: adesso, ultimoBackup: adesso } });
-  }
+  await salvaImpostazioni((i) => (i.cloud ? { cloud: { ...i.cloud, ultimaSync: adesso, ultimoBackup: adesso } } : {}));
   segnaSincronizzato();
   avanzamento?.('Completato', 1);
 

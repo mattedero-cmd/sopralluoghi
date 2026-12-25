@@ -13,7 +13,6 @@ import { nomeRegime } from '../fiscale/calcolo';
 import { accediCloud, disconnettiCloud } from '../cloud/supabaseBackup';
 import { leggiCollegamento, salvaCollegamento } from '../cloud/medis';
 import { sincronizza } from '../cloud/sincronizzazione';
-import { formattaDataOra } from '../utils/format';
 import {
   leggiImpostazioni,
   salvaImpostazioni,
@@ -25,15 +24,20 @@ import { naviga } from '../router';
 import { CampoNumero } from '../components/CampoNumero';
 import { StatoApp } from '../components/comuni';
 import { mostraToast } from '../state/toast';
-import { formattaByte } from '../utils/format';
+import { aInputDataOra, formattaByte, formattaDataOra } from '../utils/format';
 import { scaricaBlob } from '../utils/share';
 import { aggiornaApp } from '../utils/aggiornaApp';
 import { mantieniSchermoAcceso } from '../utils/schermo';
+
+/** cambia le impostazioni a schermo e in archivio: solo i campi che la funzione restituisce */
+type Aggiorna = (modifiche: (i: Impostazioni) => Partial<Impostazioni>) => Promise<void>;
 
 export function ImpostazioniPage() {
   const [imp, setImp] = useState<Impostazioni | null>(null);
   const [storage, setStorage] = useState<StatoStorage | null>(null);
   const [operazione, setOperazione] = useState<string | null>(null);
+  /** quante volte si è ripristinato: i campi del cloud ripartono da quelli del backup */
+  const [ripristini, setRipristini] = useState(0);
   const inputRestore = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -43,14 +47,15 @@ export function ImpostazioniPage() {
 
   if (!imp) return <div className="app" />;
 
-  const aggiorna = (modifiche: Partial<Impostazioni>) => {
-    const nuove = { ...imp, ...modifiche };
-    setImp(nuove);
-    void salvaImpostazioni(nuove);
+  const aggiorna: Aggiorna = (modifiche) => {
+    setImp((i) => i && { ...i, ...modifiche(i) });
+    return salvaImpostazioni(modifiche);
   };
 
+  const scelta = (modifiche: Partial<Impostazioni>) => void aggiorna(() => modifiche);
+
   const aggiornaProf = (campo: keyof Impostazioni['professionista'], valore: string) => {
-    aggiorna({ professionista: { ...imp.professionista, [campo]: valore } });
+    void aggiorna((i) => ({ professionista: { ...i.professionista, [campo]: valore } }));
   };
 
   const backup = async () => {
@@ -58,7 +63,7 @@ export function ImpostazioniPage() {
     const rilasciaSchermo = mantieniSchermoAcceso();
     try {
       const blob = await esportaBackup(setOperazione);
-      const data = new Date().toISOString().slice(0, 10);
+      const data = aInputDataOra(Date.now()).slice(0, 10);
       scaricaBlob(blob, `sopralluoghi_backup_${data}.zip`);
       mostraToast('successo', 'Backup esportato. Conservalo in un luogo sicuro.');
     } catch (e) {
@@ -83,6 +88,10 @@ export function ImpostazioniPage() {
     const rilasciaSchermo = mantieniSchermoAcceso();
     try {
       const esito = await importaBackup(file, setOperazione);
+      // le impostazioni sono quelle del backup: si restava su quelle di prima,
+      // e alla prima lettera scritta tornavano sopra a quelle ripristinate
+      setImp(await leggiImpostazioni());
+      setRipristini((n) => n + 1);
       mostraToast(
         'successo',
         `Ripristino completato: ${esito.progetti} progetti, ${esito.foto} foto, ${esito.annotazioni} annotazioni.`
@@ -137,14 +146,14 @@ export function ImpostazioniPage() {
             min={4}
             seVuoto="resta"
             valore={imp.sogliaSnap}
-            onCambia={(v) => aggiorna({ sogliaSnap: Math.min(100, v) })}
+            onCambia={(v) => scelta({ sogliaSnap: Math.min(100, v) })}
           />
         </div>
         <div className="campo">
           <label>Dimensione di quote e testi sulle nuove annotazioni</label>
           <select
             value={String(imp.fattoreDimensione)}
-            onChange={(e) => aggiorna({ fattoreDimensione: Number(e.target.value) })}
+            onChange={(e) => scelta({ fattoreDimensione: Number(e.target.value) })}
           >
             <option value="0.7">Piccola</option>
             <option value="1">Media</option>
@@ -154,7 +163,7 @@ export function ImpostazioniPage() {
         </div>
         <div className="campo">
           <label>Unità predefinita</label>
-          <select value={imp.unitaDefault} onChange={(e) => aggiorna({ unitaDefault: e.target.value as Unita })}>
+          <select value={imp.unitaDefault} onChange={(e) => scelta({ unitaDefault: e.target.value as Unita })}>
             <option value="mm">millimetri</option>
             <option value="cm">centimetri</option>
             <option value="m">metri</option>
@@ -165,7 +174,7 @@ export function ImpostazioniPage() {
           <input
             type="color"
             value={imp.stileDefault.colore}
-            onChange={(e) => aggiorna({ stileDefault: { ...imp.stileDefault, colore: e.target.value } })}
+            onChange={(e) => scelta({ stileDefault: { ...imp.stileDefault, colore: e.target.value } })}
             style={{ height: 48, padding: 4 }}
           />
         </div>
@@ -175,7 +184,7 @@ export function ImpostazioniPage() {
           <label>Risoluzione delle foto archiviate (lato massimo)</label>
           <select
             value={String(imp.fotoLatoMax)}
-            onChange={(e) => aggiorna({ fotoLatoMax: Number(e.target.value) })}
+            onChange={(e) => scelta({ fotoLatoMax: Number(e.target.value) })}
           >
             <option value="1600">1600 px — leggera (più foto in meno spazio)</option>
             <option value="2560">2560 px — consigliata</option>
@@ -186,7 +195,7 @@ export function ImpostazioniPage() {
           <input
             type="checkbox"
             checked={imp.censuraVoltiAuto !== false}
-            onChange={(e) => aggiorna({ censuraVoltiAuto: e.target.checked })}
+            onChange={(e) => scelta({ censuraVoltiAuto: e.target.checked })}
           />
           Oscura automaticamente i volti nelle foto (privacy)
         </label>
@@ -202,7 +211,7 @@ export function ImpostazioniPage() {
               <input
                 type="checkbox"
                 checked={imp.censuraVoltiPermanente === true}
-                onChange={(e) => aggiorna({ censuraVoltiPermanente: e.target.checked })}
+                onChange={(e) => scelta({ censuraVoltiPermanente: e.target.checked })}
               />
               Oscuramento definitivo già all’importazione
             </label>
@@ -231,7 +240,7 @@ export function ImpostazioniPage() {
           <input
             type="color"
             value={imp.pdf.colore}
-            onChange={(e) => aggiorna({ pdf: { ...imp.pdf, colore: e.target.value } })}
+            onChange={(e) => scelta({ pdf: { ...imp.pdf, colore: e.target.value } })}
             style={{ height: 48, padding: 4 }}
           />
         </div>
@@ -239,7 +248,7 @@ export function ImpostazioniPage() {
           <label>Piè di pagina personalizzato (vuoto = nome azienda)</label>
           <input
             value={imp.pdf.pieDiPagina}
-            onChange={(e) => aggiorna({ pdf: { ...imp.pdf, pieDiPagina: e.target.value } })}
+            onChange={(e) => scelta({ pdf: { ...imp.pdf, pieDiPagina: e.target.value } })}
             placeholder="es. P.IVA 01234567890 — www.esempio.it"
           />
         </div>
@@ -248,13 +257,13 @@ export function ImpostazioniPage() {
           <span className="segmenti" role="group">
             <button
               className={imp.pdf.mostraDataScatto ? 'attivo' : ''}
-              onClick={() => aggiorna({ pdf: { ...imp.pdf, mostraDataScatto: !imp.pdf.mostraDataScatto } })}
+              onClick={() => scelta({ pdf: { ...imp.pdf, mostraDataScatto: !imp.pdf.mostraDataScatto } })}
             >
               📅 Data scatto
             </button>
             <button
               className={imp.pdf.mostraGeotag ? 'attivo' : ''}
-              onClick={() => aggiorna({ pdf: { ...imp.pdf, mostraGeotag: !imp.pdf.mostraGeotag } })}
+              onClick={() => scelta({ pdf: { ...imp.pdf, mostraGeotag: !imp.pdf.mostraGeotag } })}
             >
               📍 Geotag
             </button>
@@ -287,7 +296,12 @@ export function ImpostazioniPage() {
         {operazione && <p style={{ color: 'var(--testo-2)', marginTop: 10 }}>{operazione}</p>}
 
         <h2>Backup cloud (Supabase)</h2>
-        <SezioneCloud imp={imp} aggiorna={aggiorna} ricaricaImpostazioni={() => void leggiImpostazioni().then(setImp)} />
+        <SezioneCloud
+          key={ripristini}
+          imp={imp}
+          aggiorna={aggiorna}
+          ricaricaImpostazioni={() => void leggiImpostazioni().then(setImp)}
+        />
 
         <h2>Collegamento con Medis</h2>
         <SezioneMedis />
@@ -361,7 +375,7 @@ function SezioneCloud({
   ricaricaImpostazioni
 }: {
   imp: Impostazioni;
-  aggiorna: (m: Partial<Impostazioni>) => void;
+  aggiorna: Aggiorna;
   ricaricaImpostazioni: () => void;
 }) {
   const cloud = imp.cloud ?? null;
@@ -381,16 +395,9 @@ function SezioneCloud({
   };
 
   const salvaConfig = () => {
-    const nuova: ConfigCloud = {
-      url: url.trim(),
-      anonKey: anonKey.trim(),
-      email: email.trim(),
-      refreshToken: cloud?.refreshToken ?? null,
-      userId: cloud?.userId ?? null,
-      ultimoBackup: cloud?.ultimoBackup ?? null,
-      ultimaSync: cloud?.ultimaSync ?? null
-    };
-    aggiorna({ cloud: nuova });
+    const campi = { url: url.trim(), anonKey: anonKey.trim(), email: email.trim() };
+    const mai: ConfigCloud = { ...campi, refreshToken: null, userId: null, ultimoBackup: null, ultimaSync: null };
+    return aggiorna((i) => ({ cloud: { ...mai, ...i.cloud, ...campi } }));
   };
 
   const sincronizzaOra = async () => {
@@ -413,9 +420,11 @@ function SezioneCloud({
   };
 
   const accedi = async () => {
-    salvaConfig();
     setOperazione('Accesso al cloud…');
     try {
+      // prima si aspetta che la chiave appena scritta sia in archivio: se no
+      // partiva quella di prima, e il primo tentativo falliva
+      await salvaConfig();
       await accediCloud(email.trim(), password);
       setPassword('');
       mostraToast('successo', 'Accesso al cloud riuscito.');
@@ -437,11 +446,11 @@ function SezioneCloud({
       </p>
       <div className="campo">
         <label>URL del progetto (https://xxx.supabase.co)</label>
-        <input value={url} onChange={(e) => setUrl(e.target.value)} onBlur={salvaConfig} inputMode="url" />
+        <input value={url} onChange={(e) => setUrl(e.target.value)} onBlur={() => void salvaConfig()} inputMode="url" />
       </div>
       <div className="campo">
         <label>Chiave anon (public)</label>
-        <input value={anonKey} onChange={(e) => setAnonKey(e.target.value)} onBlur={salvaConfig} />
+        <input value={anonKey} onChange={(e) => setAnonKey(e.target.value)} onBlur={() => void salvaConfig()} />
       </div>
       {!connesso ? (
         <>
@@ -511,9 +520,10 @@ function SezioneCloud({
   );
 }
 
-function SezioneFiscale({ imp, aggiorna }: { imp: Impostazioni; aggiorna: (m: Partial<Impostazioni>) => void }) {
+function SezioneFiscale({ imp, aggiorna }: { imp: Impostazioni; aggiorna: Aggiorna }) {
   const f = imp.fiscale;
-  const set = (m: Partial<Fiscale>) => aggiorna({ fiscale: { ...f, ...m }, ivaDefault: m.ivaDefault ?? imp.ivaDefault });
+  const set = (m: Partial<Fiscale>) =>
+    void aggiorna((i) => ({ fiscale: { ...i.fiscale, ...m }, ivaDefault: m.ivaDefault ?? i.ivaDefault }));
   const conIva = f.regime !== 'forfettario';
   return (
     <>
@@ -625,10 +635,11 @@ function SezioneMirino({
   aggiorna
 }: {
   imp: Impostazioni;
-  aggiorna: (m: Partial<Impostazioni>) => void;
+  aggiorna: Aggiorna;
 }) {
   const m: Mirino = { ...MIRINO_DEFAULT, ...imp.mirino };
-  const set = (mod: Partial<Mirino>) => aggiorna({ mirino: { ...m, ...mod } });
+  const set = (mod: Partial<Mirino>) =>
+    void aggiorna((i) => ({ mirino: { ...MIRINO_DEFAULT, ...i.mirino, ...mod } }));
 
   return (
     <>
@@ -711,10 +722,10 @@ function SezioneMirino({
       </div>
 
       <div className="campo" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        <button className="btn" onClick={() => aggiorna({ mirino: { ...MIRINO_DEFAULT } })}>
+        <button className="btn" onClick={() => set(MIRINO_DEFAULT)}>
           Ripristina il predefinito
         </button>
-        <button className="btn" onClick={() => aggiorna({ mirino: { ...MIRINO_CLASSICO } })}>
+        <button className="btn" onClick={() => set(MIRINO_CLASSICO)}>
           Torna al mirino classico
         </button>
       </div>
