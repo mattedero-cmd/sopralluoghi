@@ -65,7 +65,7 @@ import { Nomenclatura } from '../components/Nomenclatura';
 import { ScattoRapido } from '../components/ScattoRapido';
 import { AnteprimaAnnotata } from '../components/AnteprimaAnnotata';
 import { PresetLavoro } from '../components/PresetLavoro';
-import { riassuntoPreset } from '../utils/preset';
+import { portaMateriale, riassuntoPreset } from '../utils/preset';
 
 /**
  * Il segno che l'ambiente della panoramica era aperto quando la pagina è
@@ -105,10 +105,23 @@ export function ProgettoPage({ id }: { id: string }) {
     .filter(
       (a) =>
         a.tipo === 'quotaRett' ||
+        a.tipo === 'quotaRaggio' ||
         // una copia «solo etichetta» non è una forma: è il codice di una
         // forma che sta altrove, e il preset non ha niente da scriverle
         (a.tipo === 'quotaPoligono' && !a.soloEtichetta)
     );
+
+  /** quante forme e porte portano già ogni materiale: serve a chi ne toglie uno */
+  const porteDelLavoro = useLiveQuery(() => db.porte.where('progettoId').equals(id).toArray(), [id]);
+  const usoMateriali: Record<string, number> = {};
+  for (const x of [...(annotazioniFoto?.values() ?? [])].flat()) {
+    if (x.materialeId && portaMateriale(x)) usoMateriali[x.materialeId] = (usoMateriali[x.materialeId] ?? 0) + 1;
+  }
+  for (const p of porteDelLavoro ?? []) {
+    for (const m of new Set([p.materialeId, ...Object.values(p.materiali ?? {})])) {
+      if (m) usoMateriali[m] = (usoMateriali[m] ?? 0) + 1;
+    }
+  }
 
   /**
    * Porta TUTTO il preset su quello che è già disegnato: abbondanze e teli.
@@ -1458,6 +1471,8 @@ export function ProgettoPage({ id }: { id: string }) {
           preset={progetto.preset}
           // il lavoro complesso: un preset per materiale, niente predefinito
           perMateriale={progetto.tipo === 'complesso'}
+          richiediMateriali={progetto.tipo === 'complesso'}
+          usoMateriali={usoMateriali}
           quanteForme={formeDelLavoro.length}
           onSalva={(p) => void aggiornaProgetto(progetto.id, { preset: p })}
           onApplicaTutto={(p) => void applicaPresetATutte(p)}

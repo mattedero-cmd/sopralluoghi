@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { Porta, PresetProgetto, QuotaPoligono } from '../../db/types';
+import type { Porta, PresetProgetto, QuotaPoligono, QuotaRaggio } from '../../db/types';
 import {
+  conAbbondanzaAlPasso,
+  haAbbondanzaDelPreset,
   MATERIALI_PREDEFINITI,
   PRESET_INIZIALE,
   conMaterialeCambiato,
@@ -237,5 +239,72 @@ describe('i kit delle porte, per materiale', () => {
     const d2 = sincronizzaKit(d1, [porta('A', 'aci')], conto, preset);
     expect(d2.materiali.map((m) => m.nome)).toEqual(['Pareti', `${NOME_MATERIALE_KIT} · Acidato`]);
     expect(Object.keys(d2.porte?.kitPerMateriale ?? {})).toEqual(['aci']);
+  });
+});
+
+describe('l\'abbondanza del preset resta quella fisica', () => {
+  const lati: PresetProgetto = {
+    ...PRESET_INIZIALE,
+    materiali: [
+      { id: 'sol', nome: 'Solare', preset: { ...PRESET_INIZIALE, abbPerimetroMm: 30 } },
+      {
+        id: 'aci',
+        nome: 'Acidato',
+        preset: { ...PRESET_INIZIALE, abbPerimetroMm: undefined, abbSinistraMm: 30, abbDestraMm: 30, abbSottoMm: 100 }
+      }
+    ]
+  };
+  const quote = (b: number | null, h: number | null) => [
+    { da: 0, a: 1, valore: b },
+    { da: 0, a: 3, valore: h }
+  ];
+  const abb = (a: unknown) => ((a as QuotaPoligono).segmenti ?? []).map((s) => [s.abbInizio ?? 0, s.abbFine ?? 0]);
+
+  it('cambiando unità 3 cm restano 3 cm, attorno e lato per lato', () => {
+    const nata = conPresetApplicato(forma({ segmenti: quote(120, 80) }), lati, 'sol') as QuotaPoligono;
+    expect(nata.abbPerimetro).toBe(3);
+    expect(conAbbondanzaAlPasso(nata, { ...nata, unita: 'mm' }, lati)).toMatchObject({ unita: 'mm', abbPerimetro: 30 });
+    expect(conAbbondanzaAlPasso(nata, { ...nata, unita: 'm' }, lati)).toMatchObject({ unita: 'm', abbPerimetro: 0.03 });
+    const perLati = conPresetApplicato(forma({ segmenti: quote(120, 80) }), lati, 'aci') as QuotaPoligono;
+    expect(abb(perLati)).toEqual([[3, 3], [0, 10]]);
+    expect(abb(conAbbondanzaAlPasso(perLati, { ...perLati, unita: 'mm' }, lati))).toEqual([[30, 30], [0, 100]]);
+  });
+
+  it('il pannello della quota che la mostra già convertita non la fa sembrare «scritta a mano»', () => {
+    const p = conPresetApplicato(forma({ segmenti: quote(120, 80) }), lati, 'aci') as QuotaPoligono;
+    // salva la base in mm: la sua abbondanza arriva già convertita, quella dell'altezza no
+    const salvata = { ...p, unita: 'mm' as const, segmenti: [{ ...p.segmenti![0], valore: 1200, abbInizio: 30, abbFine: 30 }, p.segmenti![1]] };
+    expect(abb(conAbbondanzaAlPasso(p, salvata, lati))).toEqual([[30, 30], [0, 100]]);
+  });
+
+  it('un\'abbondanza scritta a mano tiene i suoi numeri, come le misure', () => {
+    const aMano = { ...(conPresetApplicato(forma(), lati, 'sol') as QuotaPoligono), abbPerimetro: 5 };
+    expect(conAbbondanzaAlPasso(aMano, { ...aMano, unita: 'mm' }, lati)).toMatchObject({ abbPerimetro: 5 });
+    // e anche se la si tocca nello stesso gesto in cui si cambia unità
+    const nata = conPresetApplicato(forma(), lati, 'sol') as QuotaPoligono;
+    expect(conAbbondanzaAlPasso(nata, { ...nata, unita: 'mm', abbPerimetro: 12 }, lati)).toMatchObject({ abbPerimetro: 12 });
+  });
+
+  it('una quota tolta e rimessa ritrova la sua parte di abbondanza', () => {
+    const p = conPresetApplicato(forma({ segmenti: quote(120, 80) }), lati, 'aci') as QuotaPoligono;
+    const senzaBase = conAbbondanzaAlPasso(p, { ...p, segmenti: [p.segmenti![1]] }, lati) as QuotaPoligono;
+    expect(abb(senzaBase)).toEqual([[0, 10]]);
+    const rimessa = conAbbondanzaAlPasso(
+      senzaBase,
+      { ...senzaBase, segmenti: [...senzaBase.segmenti!, { da: 3, a: 2, valore: null }] },
+      lati
+    );
+    expect(abb(rimessa)).toEqual([[0, 10], [3, 3]]);
+  });
+
+  it('un oblò nasce col materiale e con l\'abbondanza attorno, e cambiando materiale cambia', () => {
+    const tondo = { id: 'c', fotoId: 'f', tipo: 'quotaRaggio', zIndex: 1, centro: { x: 0, y: 0 }, bordo: { x: 9, y: 0 }, modo: 'raggio', valore: 25, unita: 'cm', stato: 'reale' } as unknown as QuotaRaggio;
+    const nato = conPresetApplicato(tondo, lati, 'sol') as QuotaRaggio;
+    expect(nato).toMatchObject({ materialeId: 'sol', margine: 3 });
+    expect(haAbbondanzaDelPreset(nato, lati)).toBe(true);
+    // lato per lato: come sulla polilinea vale il più grande dei quattro
+    expect(conMaterialeCambiato(nato, lati, 'aci')).toMatchObject({ materialeId: 'aci', margine: 10 });
+    expect(conMaterialeCambiato({ ...nato, margine: 1 }, lati, 'aci')).toMatchObject({ margine: 1 });
+    expect(conAbbondanzaAlPasso(nato, { ...nato, unita: 'mm' }, lati)).toMatchObject({ margine: 30 });
   });
 });

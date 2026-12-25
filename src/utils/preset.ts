@@ -17,7 +17,9 @@ import type {
   MaterialePreset,
   PresetProgetto,
   QuotaPoligono,
+  QuotaRaggio,
   QuotaRettangolo,
+  SegmentoQuota,
   Unita
 } from '../db/types';
 import type { AssePannelli, Pannellizzazione, VersoSormonto } from '../geometry/pannelli';
@@ -26,7 +28,7 @@ import { abbondanzeSullAsse, ePannellizzabile, formaDaDividere } from '../geomet
 import type { Foto } from '../db/types';
 import type { AbbondanzeAiLati } from '../geometry/abbondanze';
 import { conAbbondanzeAiLati } from '../geometry/abbondanze';
-import { daMillimetri, formattaNumero } from './format';
+import { daMillimetri, formattaNumero, inMillimetri } from './format';
 
 /** il preset di partenza, quando il lavoro non ne ha ancora uno */
 export const PRESET_INIZIALE: PresetProgetto &
@@ -66,7 +68,7 @@ export function materialeDelPreset(
 /** il preset predefinito, senza la lista dei materiali */
 function predefinito(preset: PresetProgetto | undefined): PresetProgetto | undefined {
   if (!preset) return undefined;
-  const { materiali: _m, ...resto } = preset;
+  const { materiali: _m, materialiTolti: _t, ...resto } = preset;
   return resto;
 }
 
@@ -167,8 +169,15 @@ export function abbAiLati(abb: AbbondanzaPreset | undefined): AbbondanzeAiLati |
   return Object.values(lati).some((v) => v > 0) ? lati : null;
 }
 
+/** l'abbondanza in un numero solo: quella attorno, o il più grande dei quattro lati (mm) */
+function giroDelPreset(abb: AbbondanzaPreset | undefined): number {
+  const lati = abbAiLati(abb);
+  return lati ? Math.max(...Object.values(lati)) : Math.max(0, abb?.abbPerimetroMm ?? 0);
+}
+
 /** le abbondanze che una forma porta addosso, per vedere se qualcosa cambia */
 function impronta(a: Annotazione): string {
+  if (a.tipo === 'quotaRaggio') return JSON.stringify([a.margine || undefined]);
   if (a.tipo !== 'quotaPoligono' && a.tipo !== 'quotaRett') return '';
   const segs =
     a.tipo === 'quotaPoligono'
@@ -179,6 +188,7 @@ function impronta(a: Annotazione): string {
 
 /** vero se la forma porta già un'abbondanza sua, in uno qualunque dei tre modi */
 function haGiaLaSua(a: Annotazione): boolean {
+  if (a.tipo === 'quotaRaggio') return a.margine !== undefined;
   if (a.tipo !== 'quotaPoligono' && a.tipo !== 'quotaRett') return false;
   if (a.abbPerimetro !== undefined) return true;
   if (a.tipo !== 'quotaPoligono') return false;
@@ -234,6 +244,15 @@ export function conAbbondanzaDelPreset(
   abb: AbbondanzaPreset | undefined,
   forza = false
 ): Annotazione | null {
+  if (a.tipo === 'quotaRaggio') {
+    // un oblò non ha un sopra e un sotto: come sulla polilinea vale il più
+    // grande dei quattro, tutt'attorno — il suo campo è il margine sul raggio
+    if (!forza && haGiaLaSua(a)) return null;
+    const { margine: _m, ...nudo } = a;
+    const giro = giroDelPreset(abb);
+    const fatto = giro > 0 ? { ...a, margine: pulito(daMillimetri(giro, a.unita)) } : (nudo as QuotaRaggio);
+    return impronta(a) === impronta(fatto) ? null : fatto;
+  }
   if (a.tipo !== 'quotaPoligono' && a.tipo !== 'quotaRett') return null;
   // una copia «solo etichetta» non ha lati suoi: la misura, e con lei
   // l'abbondanza, stanno sull'originale della famiglia
@@ -260,7 +279,7 @@ export function conAbbondanzaDelPreset(
   }
 
   // altrimenti un numero solo, tutt'attorno
-  const giro = lati ? Math.max(...Object.values(lati)) : giroMm;
+  const giro = giroDelPreset(abb);
   if (!(giro > 0)) return cambiata(nuda);
   return cambiata({ ...nuda, abbPerimetro: nel(giro) });
 }
@@ -306,6 +325,52 @@ export function conMaterialeCambiato(
   const toccataAMano = conAbbondanzaDelPreset(a, presetDelMateriale(preset, a.materialeId), true) !== null;
   if (toccataAMano) return conMat;
   return conAbbondanzaDelPreset(conMat, presetDelMateriale(preset, materialeId), true) ?? conMat;
+}
+
+/**
+ * L'ABBONDANZA DEL PRESET RESTA QUELLA, anche quando la forma cambia sotto.
+ *
+ * Sulla forma l'abbondanza è scritta nell'unità della forma, e quella «lato
+ * per lato» ai capi delle quote. Due gesti la rompevano in silenzio:
+ * - cambiando UNITÀ i numeri restano quelli scritti (chi ha battuto 1200 con
+ *   su «cm» corregge l'etichetta, non la misura), ma i 3 cm del preset
+ *   diventavano 3 mm — e il pezzo usciva stretto;
+ * - una QUOTA tolta e rimessa, o aggiunta dopo, nasceva senza la sua parte.
+ *
+ * Se la forma di prima portava ancora esattamente l'abbondanza del preset, e
+ * in questo gesto nessuno l'ha toccata, la si riscrive sulla forma nuova. Una
+ * scritta a mano resta coi suoi numeri, come le misure.
+ */
+export function conAbbondanzaAlPasso(
+  prima: Annotazione | undefined,
+  dopo: Annotazione,
+  preset: PresetProgetto | undefined
+): Annotazione {
+  if (!prima || prima.tipo !== dopo.tipo || prima.materialeId !== dopo.materialeId) return dopo;
+  if (!('unita' in prima) || !('unita' in dopo)) return dopo;
+  const quote = (a: Annotazione) => (a.tipo === 'quotaPoligono' ? (a.segmenti ?? []) : []);
+  const [q0, q1] = [quote(prima), quote(dopo)];
+  if (prima.unita === dopo.unita && q1.length <= q0.length) return dopo;
+  // toccata in questo stesso gesto? allora comanda quello che c'è scritto.
+  // Lo stesso numero, o la stessa lunghezza detta nell'unità nuova (il
+  // pannello della quota la mostra già convertita), non è «toccata»
+  const [u0, u1] = [prima.unita, dopo.unita];
+  const stessa = (x: number | undefined, y: number | undefined) =>
+    (x ?? 0) === (y ?? 0) || Math.abs(inMillimetri(x ?? 0, u0) - inMillimetri(y ?? 0, u1)) < 0.05;
+  const giro = (a: Annotazione) =>
+    a.tipo === 'quotaRaggio' ? a.margine : a.tipo === 'quotaPoligono' || a.tipo === 'quotaRett' ? a.abbPerimetro : 0;
+  if (!stessa(giro(prima), giro(dopo))) return dopo;
+  const intatta = (s: SegmentoQuota, t: SegmentoQuota | undefined) =>
+    !t || (stessa(s.abbLato, t.abbLato) && stessa(s.abbInizio, t.abbInizio) && stessa(s.abbFine, t.abbFine));
+  if (q0.some((s, i) => !intatta(s, q1[i]))) return dopo;
+  const suo = presetDelMateriale(preset, dopo.materialeId);
+  if (conAbbondanzaDelPreset(prima, suo, true) !== null) return dopo;
+  return conAbbondanzaDelPreset(dopo, suo, true) ?? dopo;
+}
+
+/** la forma porta un'abbondanza, ed è ancora esattamente quella del preset del suo materiale */
+export function haAbbondanzaDelPreset(a: Annotazione, preset: PresetProgetto | undefined): boolean {
+  return haGiaLaSua(a) && conAbbondanzaDelPreset(a, presetDelMateriale(preset, a.materialeId), true) === null;
 }
 
 /**

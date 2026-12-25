@@ -115,7 +115,7 @@ function NumeroValore({
 }
 
 /** il preset senza la lista dei materiali: quello che si scrive in una scheda */
-type PresetScheda = Omit<PresetProgetto, 'materiali'>;
+type PresetScheda = Omit<PresetProgetto, 'materiali' | 'materialiTolti'>;
 
 /**
  * I CAMPI DI UN PRESET — abbondanza, supporto, teli — per una scheda: il
@@ -442,7 +442,8 @@ export function PresetLavoro({
   creazione,
   richiediMateriali,
   perMateriale: perMaterialeProp,
-  onBozza
+  onBozza,
+  usoMateriali
 }: {
   preset: PresetProgetto | undefined;
   /** quante forme ci sono già nel lavoro, per il comando «applica a tutte» */
@@ -471,10 +472,12 @@ export function PresetLavoro({
    * fin qui, perché tornando avanti lo si ritrovi.
    */
   onBozza?: (p: PresetProgetto) => void;
+  /** quante forme e porte usano già ogni materiale: togliendolo resterebbero senza */
+  usoMateriali?: Record<ID, number>;
 }) {
   const perMateriale = !!creazione || !!perMaterialeProp;
   const [generale, setGenerale] = useState<PresetScheda>(() => {
-    const { materiali: _m, ...resto } = preset ?? PRESET_INIZIALE;
+    const { materiali: _m, materialiTolti: _t, ...resto } = (preset ?? PRESET_INIZIALE) as PresetProgetto;
     return resto;
   });
   /**
@@ -491,6 +494,8 @@ export function PresetLavoro({
       return proprio ? { ...m, preset: proprio } : m;
     })
   );
+  /** i materiali tolti, da parte: rimettendone uno torna lui (vedi `materialiTolti`) */
+  const [tolti, setTolti] = useState<MaterialePreset[]>(() => preset?.materialiTolti ?? []);
   /** il preset con cui si lavora un materiale: il suo, o quello da cui partirebbe */
   const presetDi = (m: MaterialePreset): PresetScheda => m.preset ?? partenza();
   /**
@@ -517,9 +522,12 @@ export function PresetLavoro({
       : scheda === 'predefinito'
         ? undefined
         : materiali.find((m) => m.id === scheda);
-  // un materiale tolto mentre era aperto: si torna al primo (o al predefinito)
+  // la scheda aperta non c'è più (materiale tolto), o non c'è mai stata: nel
+  // lavoro complesso «predefinito» non è una scheda, e un lavoro rimasto senza
+  // materiali restava senza campi anche dopo averne aggiunto uno
   useEffect(() => {
-    if (creazione || scheda === 'predefinito' || materiali.some((m) => m.id === scheda)) return;
+    if (creazione || materiali.some((m) => m.id === scheda)) return;
+    if (scheda === 'predefinito' && !perMateriale) return;
     setScheda(perMateriale && materiali.length ? materiali[0].id : 'predefinito');
   }, [creazione, scheda, materiali, perMateriale]);
 
@@ -540,12 +548,16 @@ export function PresetLavoro({
           // quello lasciato com'era partito
           materiali: perMateriale ? materiali.map((m) => ({ ...m, preset: presetDi(m) })) : materiali
         }
-      : {})
+      : {}),
+    ...(tolti.length ? { materialiTolti: tolti } : {})
   });
 
   const salva = () => {
     if (mancaMateriale) return;
-    onSalva(costruito());
+    // un progetto che nasce non ha forme: i materiali provati e tolti nella
+    // guida non servono a ritrovare niente
+    const { materialiTolti: _t, ...nuovo } = costruito();
+    onSalva(creazione ? nuovo : costruito());
     // in creazione chi riceve il preset crea il progetto e chiude lui: qui
     // «chiudi» vorrebbe dire tornare ai dati
     if (!creazione) onChiudi();
@@ -611,7 +623,15 @@ export function PresetLavoro({
               ? 'Una forma o una porta, quando nasce, prende uno di questi; il piano di taglio esce diviso per materiale. Ogni materiale ha il suo preset, che parte dai valori di default.'
               : 'Una forma o una porta, quando nasce, prende uno di questi; il piano di taglio esce diviso per materiale. Ogni materiale parte dal preset predefinito e può averne uno suo.'}
           </span>
-          <MaterialiLavoro materiali={materiali} onCambia={setMateriali} />
+          <MaterialiLavoro
+            materiali={materiali}
+            tolti={tolti}
+            uso={usoMateriali}
+            onCambia={(m, t) => {
+              setMateriali(m);
+              setTolti(t);
+            }}
+          />
           {mancaMateriale && (
             <span style={{ color: 'var(--avviso)', fontSize: 13, marginTop: 6 }}>
               Scegli almeno un materiale: in un progetto complesso ogni forma e ogni porta ne ha uno.

@@ -5102,6 +5102,23 @@ a {
   min-width: 0;
 }
 
+/* un materiale tolto che è ancora addosso a qualcosa: lo si dice lì, col modo
+   di rimetterlo a portata di dito */
+.materiale-mancante {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--avviso);
+  border-radius: var(--raggio);
+  font-size: 13px;
+}
+
+.materiale-mancante > span {
+  flex: 1 1 auto;
+}
+
 /* le schede del preset: il predefinito e un preset per materiale. Vanno a
    capo invece di scorrere: con cinque materiali una riga sola non basta, e
    una scheda nascosta oltre il bordo è una scheda che non si trova */

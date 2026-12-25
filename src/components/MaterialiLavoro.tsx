@@ -18,10 +18,16 @@ const stesso = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toL
 
 export function MaterialiLavoro({
   materiali,
-  onCambia
+  tolti = [],
+  onCambia,
+  uso
 }: {
   materiali: MaterialePreset[];
-  onCambia: (m: MaterialePreset[]) => void;
+  /** quelli tolti prima: rimettendone uno torna lui, con le sue forme e il suo preset */
+  tolti?: MaterialePreset[];
+  onCambia: (materiali: MaterialePreset[], tolti: MaterialePreset[]) => void;
+  /** quante forme e porte usano già ogni materiale (id → quante) */
+  uso?: Record<ID, number>;
 }) {
   const [nuovo, setNuovo] = useState('');
 
@@ -29,22 +35,35 @@ export function MaterialiLavoro({
   const aggiunti = materiali.filter((m) => !MATERIALI_PREDEFINITI.some((n) => stesso(n, m.nome)));
   const scelto = (nome: string) => materiali.find((m) => stesso(m.nome, nome));
 
+  /**
+   * RIMETTERE UN MATERIALE È RIMETTERE LUI, non uno nuovo con lo stesso nome:
+   * le forme lo cercano per id, e il suo preset l'ha compilato qualcuno.
+   */
+  const metti = (nome: string) => {
+    const diPrima = tolti.find((m) => stesso(m.nome, nome));
+    onCambia(
+      [...materiali, diPrima ?? { id: nuovoId(), nome }],
+      diPrima ? tolti.filter((m) => m.id !== diPrima.id) : tolti
+    );
+  };
   const accendi = (nome: string) => {
     const gia = scelto(nome);
-    if (gia) {
-      onCambia(materiali.filter((m) => m.id !== gia.id));
-    } else {
-      onCambia([...materiali, { id: nuovoId(), nome }]);
-    }
+    if (!gia) return metti(nome);
+    onCambia(
+      materiali.filter((m) => m.id !== gia.id),
+      [...tolti.filter((m) => m.id !== gia.id), gia]
+    );
   };
 
   const aggiungi = () => {
     const nome = nuovo.trim();
     if (!nome) return;
-    if (!scelto(nome)) onCambia([...materiali, { id: nuovoId(), nome }]);
+    if (!scelto(nome)) metti(nome);
     setNuovo('');
   };
 
+  /** tolti, ma ancora addosso a qualcosa: chi salva così lascia forme senza materiale */
+  const mancanti = tolti.filter((m) => (uso?.[m.id] ?? 0) > 0 && !scelto(m.nome));
 
   return (
     <div className="materiali-lavoro">
@@ -85,7 +104,17 @@ export function MaterialiLavoro({
           Aggiungi
         </button>
       </div>
-
+      {mancanti.map((m) => (
+        <p key={m.id} className="materiale-mancante">
+          <span>
+            <strong>{m.nome}</strong> è su {uso![m.id]} {uso![m.id] === 1 ? 'elemento' : 'elementi'} del
+            lavoro, fra forme e porte: senza, restano senza materiale.
+          </span>
+          <button className="btn" onClick={() => metti(m.nome)}>
+            Rimettilo
+          </button>
+        </p>
+      ))}
     </div>
   );
 }

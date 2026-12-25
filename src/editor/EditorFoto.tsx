@@ -54,10 +54,12 @@ import { naviga } from '../router';
 import { ConfermaDialog, ImmagineBlob, Modale, StatoApp, type RichiestaConferma } from '../components/comuni';
 import { mostraToast } from '../state/toast';
 import {
+  conAbbondanzaAlPasso,
   conMaterialeCambiato,
   conPresetApplicato,
   conTeliDelPreset,
   fasciaDelPreset,
+  haAbbondanzaDelPreset,
   materialeDelPreset,
   materialeDiNascita,
   materialiDelPreset,
@@ -1058,8 +1060,13 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
     (nuoveGrezze: Annotazione[]) => {
       const { foto: f, preset } = contestoTeli.current;
       const prima = new Set(annotazioniOra.current ?? []);
+      const primaPerId = new Map((annotazioniOra.current ?? []).map((a) => [a.id, a]));
       const nuove = preset
-        ? nuoveGrezze.map((a) => (prima.has(a) ? a : conTeliDelPreset(a, f ?? null, preset)))
+        ? nuoveGrezze.map((a) =>
+            prima.has(a)
+              ? a
+              : conTeliDelPreset(conAbbondanzaAlPasso(primaPerId.get(a.id), a, preset), f ?? null, preset)
+          )
         : nuoveGrezze;
       setAnnotazioni((correnti) => {
         if (correnti) {
@@ -2538,7 +2545,13 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
 
   const creaRaggio = (centro: Punto, bordo: Punto) => {
     if (!fabbrica || !annotazioni) return;
-    const q = fabbrica.quotaRaggio(centro, bordo, annotazioni);
+    // anche un oblò è un pezzo: nasce col materiale del momento e con
+    // l'abbondanza del suo preset, come le altre forme
+    const q = conPresetApplicato(
+      fabbrica.quotaRaggio(centro, bordo, annotazioni),
+      progetto?.preset,
+      materialeCorrente
+    );
     commit([...annotazioni, q]);
     setSelezioneId(q.id);
     setStrumento('seleziona');
@@ -2554,7 +2567,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
       const v = valoreAutomatico(q, foto);
       q = { ...q, valore: v, valoreAuto: true };
     }
-    commit([...annotazioni, q]);
+    commit([...annotazioni, conPresetApplicato(q, progetto?.preset, materialeCorrente)]);
     setSelezioneId(q.id);
     setStrumento('seleziona');
     setQuotaInModifica({ tipo: 'quota', id: q.id });
@@ -2784,7 +2797,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
       const v = valoreAutomatico(q, foto);
       q = { ...q, valore: v, valoreAuto: true };
     }
-    commit([...annotazioni, q]);
+    commit([...annotazioni, conPresetApplicato(q, progetto?.preset, materialeCorrente)]);
     chiudiProposta();
     setSelezioneId(q.id);
     setStrumento('seleziona');
@@ -6029,7 +6042,15 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
             );
           if (a0.tipo === 'quotaRaggio')
             return (
-              <EditorCerchio raggio={a0} foto={foto} immagine={immagine} onChiudi={chiudi} onElimina={elimina} onSalva={salva} />
+              <EditorCerchio
+                raggio={a0}
+                foto={foto}
+                immagine={immagine}
+                abbDelPreset={haAbbondanzaDelPreset(a0, progetto?.preset)}
+                onChiudi={chiudi}
+                onElimina={elimina}
+                onSalva={salva}
+              />
             );
           if (a0.tipo === 'quotaAngolo')
             return (
@@ -6545,6 +6566,7 @@ export function EditorFoto({ fotoId }: { fotoId: string }) {
               sbordoLato={
                 eLato ? { valore: seg.abbLato, perimetro: poli.abbPerimetro } : undefined
               }
+              abbDelPreset={haAbbondanzaDelPreset(poli, progetto?.preset)}
               onCalibraDaQuota={
                 // con un piano prospettico i lati sono già misurati
                 // dall'omografia: la scala lineare sarebbe ignorata → niente pulsante
@@ -7111,6 +7133,7 @@ function EditorQuota({
   nomenclatura,
   extra,
   sbordoLato,
+  abbDelPreset,
   onSalva,
   onCalibraDaQuota,
   onElimina,
@@ -7118,6 +7141,8 @@ function EditorQuota({
 }: {
   quota: Quota;
   immagine: ImmagineDisegnabile;
+  /** le abbondanze sono ancora quelle del preset: cambiando unità restano lunghe uguali */
+  abbDelPreset?: boolean;
   /** presente solo per i lati di un poligono: permette di correggere a mano
    *  il simbolo (b, h, B, D…). `auto` è il simbolo dedotto, mostrato come
    *  segnaposto; `simbolo` è l'eventuale override già impostato. */
@@ -7158,6 +7183,13 @@ function EditorQuota({
   const [abbSbordo, setAbbSbordo] = useState(
     sbordoLato?.valore === undefined ? '' : String(sbordoLato.valore).replace('.', ',')
   );
+  // i 3 cm del preset restano 3 cm anche scrivendo la misura in millimetri
+  const cambiaUnita = (u: Unita) => {
+    setUnita(u);
+    if (!abbDelPreset) return;
+    setAbbInizio((t) => testoInUnita(t, unita, u));
+    setAbbFine((t) => testoInUnita(t, unita, u));
+  };
   /** moltiplicatore di dimensione applicato al salvataggio (spessore + testo) */
   const [scalaTesto, setScalaTesto] = useState(1);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -7372,7 +7404,7 @@ function EditorQuota({
               placeholder="es. 100"
               style={{ flex: '1 1 180px' }}
             />
-            <select value={unita} onChange={(e) => setUnita(e.target.value as Unita)} style={{ width: 90 }}>
+            <select value={unita} onChange={(e) => cambiaUnita(e.target.value as Unita)} style={{ width: 90 }}>
               <option value="mm">mm</option>
               <option value="cm">cm</option>
               <option value="m">m</option>
@@ -7543,10 +7575,18 @@ function EditorQuota({
 // raggio/diametro con circonferenza calcolata e abbondanza di taglio.
 // ---------------------------------------------------------------------------
 
+/** un'abbondanza scritta in un campo, detta in un'altra unità (vuoto resta vuoto) */
+function testoInUnita(testo: string, da: Unita, a: Unita): string {
+  const v = analizzaMisura(testo);
+  if (v === null || da === a) return testo;
+  return String(Math.round(daMillimetri(inMillimetri(v, da), a) * 1e4) / 1e4).replace('.', ',');
+}
+
 function EditorCerchio({
   raggio,
   foto,
   immagine,
+  abbDelPreset,
   onSalva,
   onElimina,
   onChiudi
@@ -7554,6 +7594,8 @@ function EditorCerchio({
   raggio: QuotaRaggio;
   foto: Foto;
   immagine: ImmagineDisegnabile;
+  /** l'abbondanza è ancora quella del preset: cambiando unità resta lunga uguale */
+  abbDelPreset?: boolean;
   onSalva: (q: QuotaRaggio) => void;
   onElimina: () => void;
   onChiudi: () => void;
@@ -7732,7 +7774,11 @@ function EditorCerchio({
               placeholder="es. 50"
               style={{ flex: '1 1 180px' }}
             />
-            <select value={unita} onChange={(e) => setUnita(e.target.value as Unita)} style={{ width: 80 }}>
+            <select value={unita} onChange={(e) => {
+                const u = e.target.value as Unita;
+                if (abbDelPreset) setMargine((t) => testoInUnita(t, unita, u));
+                setUnita(u);
+              }} style={{ width: 80 }}>
               <option value="mm">mm</option>
               <option value="cm">cm</option>
               <option value="m">m</option>
@@ -8114,6 +8160,14 @@ function EditorPoligono({
     const f = (v: number) => `+${formattaNumero(v)}`;
     return [`${simboli[i] ?? `lato ${i + 1}`} ${f(ini)} / ${f(fin)}`];
   });
+  useEffect(() => {
+    // cambiata da fuori (materiale, unità): il campo la segue. Mentre si batte
+    // no: «2+0,5» vale già quello che è scritto sulla forma
+    if ((analizzaMisura(periTesto) ?? 0) !== (poli.abbPerimetro ?? 0)) {
+      setPeriTesto(poli.abbPerimetro === undefined ? '' : String(poli.abbPerimetro).replace('.', ','));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [poli.abbPerimetro]);
   const latiConLaLoro = segs.filter(
     (sg) => segmentoELato(sg, n) && sg.abbLato !== undefined
   ).length;

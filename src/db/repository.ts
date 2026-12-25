@@ -947,6 +947,17 @@ export async function applicaPresetATutto(
       for (const f of foto) {
         const dentro = await db.annotazioni.where('fotoId').equals(f.id).toArray();
         for (const a of dentro) {
+          if (a.tipo === 'quotaRaggio') {
+            // un oblò non si divide in teli, ma l'abbondanza ce l'ha anche lui
+            forme++;
+            const tondo = conAbbondanzaDelPreset(a, presetDelMateriale(preset, a.materialeId), true);
+            if (tondo) {
+              abbondanze++;
+              await db.annotazioni.put(tondo);
+              toccate.add(a.fotoId);
+            }
+            continue;
+          }
           if (a.tipo !== 'quotaPoligono' && a.tipo !== 'quotaRett') continue;
           // le copie «solo etichetta» non sono forme: sono il codice di una
           // forma che sta altrove, e la misura è di quella

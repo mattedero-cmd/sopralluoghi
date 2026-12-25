@@ -106,6 +106,15 @@ export interface PresetProgetto {
    * Assente o vuoto = il lavoro non distingue i materiali (com'era prima).
    */
   materiali?: MaterialePreset[];
+  /**
+   * I MATERIALI TOLTI, tenuti da parte col loro id e il loro preset.
+   *
+   * Forme e porte puntano al materiale per id. Un materiale tolto — anche solo
+   * per un tocco sbagliato — e poi rimesso con un id nuovo lasciava orfane
+   * tutte le sue forme e ripartiva da un preset vuoto: qui si ritrova quello
+   * di prima. Non compare da nessuna parte finché non lo si rimette.
+   */
+  materialiTolti?: MaterialePreset[];
 }
 
 /**
@@ -125,7 +134,7 @@ export interface MaterialePreset {
    * IL PRESET DI QUESTO MATERIALE: abbondanza, supporto, teli. Assente =
    * quello predefinito del lavoro. Non porta a sua volta materiali.
    */
-  preset?: Omit<PresetProgetto, 'materiali'>;
+  preset?: Omit<PresetProgetto, 'materiali' | 'materialiTolti'>;
   /**
    * LEGACY (1.96.0): il solo supporto del materiale, prima che ne avesse un
    * preset intero. Si legge ancora, sopra il predefinito.
