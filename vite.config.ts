@@ -39,9 +39,12 @@ export default defineConfig({
     react(),
     rilievoPorta(),
     VitePWA({
-      // aggiornamento automatico: sul campo nessuno deve gestire gli update;
-      // la nuova versione si attiva da sola alla prima apertura con rete
-      registerType: 'autoUpdate',
+      // l'aggiornamento resta automatico — sul campo nessuno deve gestire gli
+      // update — ma il MOMENTO lo decide l'app (utils/versioneNuova): con
+      // 'autoUpdate' la pagina si ricaricava da sola appena finito lo
+      // scaricamento, anche a metà di un preset o di una porta, e quello che
+      // si stava scrivendo spariva
+      registerType: 'prompt',
       includeAssets: ['icons/icon.svg'],
       manifest: {
         name: 'Sopralluoghi — Quotatura foto e report',
@@ -77,8 +80,13 @@ export default defineConfig({
       },
       workbox: {
         // `bin` e `json`: pesi del modello per il rilevamento dei volti, che
-        // deve funzionare anche in cantiere senza rete
-        globPatterns: ['**/*.{js,css,html,svg,png,woff2,bin,json}'],
+        // deve funzionare anche in cantiere senza rete. `mjs`: il motore che
+        // disegna le anteprime dei PDF — fuori dalla cache, senza rete
+        // l'anteprima restava bianca senza dire perché
+        globPatterns: ['**/*.{js,mjs,css,html,svg,png,woff2,bin,json}'],
+        // il riquadro del rilievo porta si apre con «?ospite»: per la cache
+        // sarebbe un ALTRO indirizzo, e senza rete non si apriva
+        ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^ospite$/],
         // pdfmake con i font incorporati supera il limite predefinito di 2 MiB
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         navigateFallback: '/index.html',

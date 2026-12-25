@@ -19,11 +19,14 @@ export default function AnteprimaPdf({ blob, generando }: { blob: Blob | null; g
   const [nPagine, setNPagine] = useState(0);
   const [pagina, setPagina] = useState(0); // 0-based
   const [imgUrl, setImgUrl] = useState<string | null>(null);
+  /** il PDF c'è ma non si riesce a disegnarlo: lo si dice, invece di lasciare un riquadro bianco */
+  const [errore, setErrore] = useState(false);
   const renderRef = useRef<RenderTask | null>(null);
 
   // Carica il documento a ogni nuovo blob (mantiene la pagina corrente)
   useEffect(() => {
     if (!blob) return;
+    setErrore(false);
     let vivo = true;
     let docLocale: PDFDocumentProxy | null = null;
     blob
@@ -39,7 +42,9 @@ export default function AnteprimaPdf({ blob, generando }: { blob: Blob | null; g
         setNPagine(d.numPages);
         setPagina((p) => Math.min(p, d.numPages - 1));
       })
-      .catch(() => {});
+      .catch(() => {
+        if (vivo) setErrore(true);
+      });
     return () => {
       vivo = false;
       if (docLocale) void docLocale.destroy();
@@ -102,6 +107,11 @@ export default function AnteprimaPdf({ blob, generando }: { blob: Blob | null; g
       <div className="anteprima-pagina-box" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
         {imgUrl ? (
           <img src={imgUrl} alt={`Pagina ${pagina + 1}`} className="anteprima-pagina-img" />
+        ) : errore ? (
+          <p className="anteprima-pdf-errore">
+            L’anteprima non si riesce a mostrare, ma il PDF è pronto: si può generare e condividere lo
+            stesso.
+          </p>
         ) : (
           <div className="anteprima-pagina-vuota" />
         )}

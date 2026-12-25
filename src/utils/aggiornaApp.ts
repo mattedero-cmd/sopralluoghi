@@ -38,12 +38,44 @@ export async function svuotaCacheApp(): Promise<void> {
   }
 }
 
-/** svuota e ricarica: alla riapertura l'app si riprende dalla rete */
-export async function aggiornaApp(): Promise<void> {
+/**
+ * L'APP SI PUÒ DAVVERO RISCARICARE, adesso?
+ *
+ * `navigator.onLine` dice solo che c'è un'antenna: in una cantina con una
+ * tacca, o dietro la pagina di accesso del Wi-Fi di un albergo, risponde sì
+ * lo stesso. Qui si chiede la pagina dell'app al suo indirizzo, saltando la
+ * cache (il parametro fa sì che il service worker non risponda lui), e si
+ * guarda che sia proprio lei.
+ */
+export async function appRaggiungibile(attesaMs = 10000): Promise<boolean> {
+  const taglio = new AbortController();
+  const t = setTimeout(() => taglio.abort(), attesaMs);
+  try {
+    const r = await fetch(`/index.html?rete=${Date.now()}`, { cache: 'no-store', signal: taglio.signal });
+    return r.ok && (await r.text()).includes('id="root"');
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/**
+ * Svuota e ricarica: alla riapertura l'app si riprende dalla rete.
+ *
+ * PRIMA si controlla che la rete ci sia. Buttare la copia in cache senza
+ * poterne scaricare un'altra lascia il telefono senza app — i lavori ci sono
+ * ancora, ma non c'è più niente per aprirli — finché non torna internet: in
+ * cantiere vuol dire aver finito di lavorare. Torna `false` se non si è
+ * toccato niente perché l'app non è raggiungibile.
+ */
+export async function aggiornaApp(): Promise<boolean> {
+  if (!(await appRaggiungibile())) return false;
   await svuotaCacheApp();
   // `reload` da solo può ripescare l'index dalla memoria del browser: un
   // indirizzo con un marcatore diverso obbliga a ripartire davvero
   const url = new URL(window.location.href);
   url.searchParams.set('aggiornata', String(Date.now()));
   window.location.replace(url.toString());
+  return true;
 }

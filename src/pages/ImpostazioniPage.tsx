@@ -318,7 +318,14 @@ export function ImpostazioniPage() {
             disabled={operazione !== null}
             onClick={() => {
               setOperazione('Aggiornamento in corso…');
-              void aggiornaApp();
+              void aggiornaApp().then((ok) => {
+                if (ok) return; // la pagina si sta già ricaricando
+                setOperazione(null);
+                mostraToast(
+                  'errore',
+                  'Senza rete l’app non si può riscaricare: resta quella che hai, che funziona. Riprova quando torna la linea.'
+                );
+              });
             }}
           >
             🔄 Aggiorna all’ultima versione

@@ -4,13 +4,25 @@ import { registerSW } from 'virtual:pwa-register';
 import { App } from './App';
 import { inizializzaStorage } from './db/repository';
 import { mostraToast } from './state/toast';
+import { saveStatusStore } from './state/saveStatus';
+import { analizzaHash } from './router';
+import { seguiVersioneNuova } from './utils/versioneNuova';
 import './styles.css';
 
 // Service worker: app shell in cache, funzionamento 100% offline.
-// Aggiornamento automatico alla prima apertura con rete disponibile:
-// i dati vivono in IndexedDB, il refresh non tocca mai il lavoro.
-registerSW({
+// La versione nuova si scarica e si attiva da sola, ma solo quando non c'è
+// niente a metà (utils/versioneNuova): i dati vivono in IndexedDB e il refresh
+// non li tocca, quello che si sta ancora scrivendo in una finestra sì.
+const versionePronta = seguiVersioneNuova({
+  attiva: () => void attivaVersione(true),
+  inArchivio: () => analizzaHash(window.location.hash).nome === 'archivio',
+  staSalvando: () => saveStatusStore.get() !== 'salvato',
+  onAttesa: () =>
+    mostraToast('info', 'C’è una versione nuova dell’app: si attiva da sola appena torni all’archivio, o alla prossima apertura.', 6000)
+});
+const attivaVersione = registerSW({
   immediate: true,
+  onNeedRefresh: versionePronta,
   onOfflineReady() {
     mostraToast('successo', 'App pronta per l’uso offline.');
   }

@@ -1784,6 +1784,14 @@ h2 {
   background: var(--sfondo-3);
 }
 
+.anteprima-pdf-errore {
+  margin: 0;
+  padding: 24px;
+  color: var(--testo-2);
+  font-size: 15px;
+  text-align: center;
+}
+
 .sfoglia-freccia {
   position: absolute;
   top: 50%;
