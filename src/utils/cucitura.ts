@@ -26,11 +26,14 @@ import {
   allineamentoCredibile,
   caratteristiche,
   inGrigio,
+  latiDaSfumare,
   omografiaFraScatti,
-  reteDiScatti,
+  reteAPassi,
   telaDaVerso,
   versoDallaRete,
   type Grigia,
+  type LatiSfumati,
+  type Rete,
   type Scatto
 } from '../geometry/panoramica';
 
@@ -139,7 +142,31 @@ export interface EsitoCucitura {
   scatti: number;
 }
 
-export class CucituraFallita extends Error {}
+export class CucituraFallita extends Error {
+  /** quale scatto, contando da zero, non si aggancia a quelli prima: il buco è davanti a lui */
+  rotturaA?: number;
+}
+
+/**
+ * LIBERA SUBITO la memoria di uno scatto aperto o di una tela di passaggio.
+ *
+ * Una tela lasciata lì resta occupata finché il browser non passa a fare
+ * pulizia, e sul telefono il totale delle tele ha un tetto: superato quello,
+ * le successive escono vuote. Con una fila lunga sono due tele grandi per
+ * scatto, e il tetto arriva prima della fine.
+ */
+export function libera(immagine: CanvasImageSource | null | undefined): void {
+  if (!immagine) return;
+  if (immagine instanceof HTMLCanvasElement) {
+    immagine.width = 0;
+    immagine.height = 0;
+  } else if ('close' in immagine) {
+    immagine.close();
+  }
+}
+
+/** lascia allo schermo il tempo di aggiornarsi fra un conto e l'altro */
+const respiro = () => new Promise<void>((fatto) => setTimeout(fatto, 0));
 
 /** l'immagine ridotta al lato di ricerca, con il fattore usato */
 function perLaRicerca(
@@ -179,6 +206,7 @@ function perLaRicerca(
     g.imageSmoothingEnabled = true;
     g.imageSmoothingQuality = 'high';
     g.drawImage(sorgente, 0, 0, mezzo.width, mezzo.height);
+    if (sorgente !== bitmap) libera(sorgente);
     sorgente = mezzo;
     sw = mezzo.width;
     sh = mezzo.height;
@@ -192,7 +220,10 @@ function perLaRicerca(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(sorgente, 0, 0, sw, sh, 0, 0, w, h);
-  return { grigia: inGrigio(ctx.getImageData(0, 0, w, h).data, w, h), fattore };
+  const grigia = inGrigio(ctx.getImageData(0, 0, w, h).data, w, h);
+  if (sorgente !== bitmap) libera(sorgente);
+  libera(canvas);
+  return { grigia, fattore };
 }
 
 /**
@@ -332,13 +363,17 @@ export function grigliaAdatta(
   return { x: cx, y: cy, errore };
 }
 
-/** Disegna `sorgente` sulla tela deformandola con `H`, a triangoli. */
+/**
+ * Disegna `sorgente` sulla tela deformandola con `H`, a triangoli.
+ * Con `soloSe` si disegnano soltanto le celle che lo chiedono (in frazione dello scatto).
+ */
 export function disegnaDeformata(
   ctx: CanvasRenderingContext2D,
   sorgente: CanvasImageSource,
   w: number,
   h: number,
-  H: Omografia
+  H: Omografia,
+  soloSe?: (cella: { x0: number; y0: number; x1: number; y1: number }) => boolean
 ): void {
   const { x: CELLE_X, y: CELLE_Y } = grigliaAdatta(w, h, H);
   const px = w / CELLE_X;
@@ -353,6 +388,12 @@ export function disegnaDeformata(
   }
   for (let j = 0; j < CELLE_Y; j++) {
     for (let i = 0; i < CELLE_X; i++) {
+      if (
+        soloSe &&
+        !soloSe({ x0: i / CELLE_X, y0: j / CELLE_Y, x1: (i + 1) / CELLE_X, y1: (j + 1) / CELLE_Y })
+      ) {
+        continue;
+      }
       const sorg: Array<[number, number]> = [
         [i * px, j * py],
         [(i + 1) * px, j * py],
@@ -391,21 +432,25 @@ export function disegnaDeformata(
   }
 }
 
+/** quanta parte dello scatto prende la sfumatura, per lato */
+const FASCIA = 0.12;
+
+const nessunLato = (l: LatiSfumati) => !l.sinistra && !l.destra && !l.alto && !l.basso;
+
 /**
- * Lo scatto con i bordi SFUMATI dalla parte in cui incontra il vicino.
+ * Lo scatto con i bordi SFUMATI dalla parte in cui copre quelli già posati.
  *
  * Due scatti sovrapposti non hanno mai la stessa luce: il telefono cambia
  * esposizione fra uno e l'altro, e una giunzione netta si vede come un
  * gradino. Sfumando l'ultimo decimo dello scatto verso il trasparente, i due
- * si mescolano e il gradino sparisce. Si sfuma SOLO il lato che tocca il
+ * si mescolano e il gradino sparisce. Si sfuma SOLO il lato che sta sopra al
  * vicino: sui bordi esterni della panoramica la sfumatura sarebbe un alone.
  */
 function conBordoSfumato(
   bitmap: CanvasImageSource,
   larghezza: number,
   altezza: number,
-  sfumaSinistra: boolean,
-  sfumaDestra: boolean
+  lati: LatiSfumati
 ): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = larghezza;
@@ -417,19 +462,66 @@ function conBordoSfumato(
   // tarata nella prima, e una decodifica può tornare più piccola della prima
   // volta se intanto la memoria si è stretta
   ctx.drawImage(bitmap, 0, 0, larghezza, altezza);
-  if (!sfumaSinistra && !sfumaDestra) return canvas;
-  const fascia = Math.max(1, Math.round(larghezza * 0.12));
-  const g = ctx.createLinearGradient(0, 0, larghezza, 0);
-  const s = fascia / larghezza;
-  g.addColorStop(0, sfumaSinistra ? 'rgba(0,0,0,0)' : 'rgba(0,0,0,1)');
-  g.addColorStop(s, 'rgba(0,0,0,1)');
-  g.addColorStop(1 - s, 'rgba(0,0,0,1)');
-  g.addColorStop(1, sfumaDestra ? 'rgba(0,0,0,0)' : 'rgba(0,0,0,1)');
+  const vela = (g: CanvasGradient, inizio: boolean, fine: boolean) => {
+    g.addColorStop(0, inizio ? 'rgba(0,0,0,0)' : 'rgba(0,0,0,1)');
+    g.addColorStop(FASCIA, 'rgba(0,0,0,1)');
+    g.addColorStop(1 - FASCIA, 'rgba(0,0,0,1)');
+    g.addColorStop(1, fine ? 'rgba(0,0,0,0)' : 'rgba(0,0,0,1)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, larghezza, altezza);
+  };
   ctx.globalCompositeOperation = 'destination-in';
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, larghezza, altezza);
+  if (lati.sinistra || lati.destra) {
+    vela(ctx.createLinearGradient(0, 0, larghezza, 0), lati.sinistra, lati.destra);
+  }
+  if (lati.alto || lati.basso) {
+    vela(ctx.createLinearGradient(0, 0, 0, altezza), lati.alto, lati.basso);
+  }
   ctx.globalCompositeOperation = 'source-over';
   return canvas;
+}
+
+/**
+ * POSA UNO SCATTO sopra quelli già sulla tela.
+ *
+ * La fascia sfumata lascia vedere quello che c'è sotto; ma sotto può non
+ * esserci niente — la mano non è un binario, e uno scatto un filo più alto
+ * del vicino sporge — e lì si vedrebbe il fondo scuro. Prima quindi si riempie
+ * SOTTO, solo dove la tela è ancora vuota, con lo stesso scatto intero; poi
+ * sopra si posa quello sfumato.
+ */
+function posa(
+  ctx: CanvasRenderingContext2D,
+  immagine: CanvasImageSource,
+  larghezza: number,
+  altezza: number,
+  H: Omografia,
+  lati: LatiSfumati
+): void {
+  if (nessunLato(lati)) {
+    disegnaDeformata(ctx, immagine, larghezza, altezza, H);
+    return;
+  }
+  ctx.globalCompositeOperation = 'destination-over';
+  disegnaDeformata(
+    ctx,
+    immagine,
+    larghezza,
+    altezza,
+    H,
+    (c) =>
+      (lati.sinistra && c.x0 < FASCIA) ||
+      (lati.destra && c.x1 > 1 - FASCIA) ||
+      (lati.alto && c.y0 < FASCIA) ||
+      (lati.basso && c.y1 > 1 - FASCIA)
+  );
+  ctx.globalCompositeOperation = 'source-over';
+  const sfumato = conBordoSfumato(immagine, larghezza, altezza, lati);
+  try {
+    disegnaDeformata(ctx, sfumato, larghezza, altezza, H);
+  } finally {
+    libera(sfumato);
+  }
 }
 
 /**
@@ -603,6 +695,7 @@ export async function raddrizza(
   ctx.imageSmoothingQuality = 'high';
   disegnaDeformata(ctx, sorgente, larghezza, altezza, H);
   const blob = await new Promise<Blob | null>((res) => tela.toBlob(res, 'image/jpeg', qualita));
+  libera(tela);
   if (!blob) throw new CucituraFallita('Non è stato possibile salvare il ritaglio.');
   return { blob, larghezza: largo, altezza: alto };
 }
@@ -613,6 +706,8 @@ export interface OpzioniCucitura {
   qualita?: number;
   /** avvisa dell'avanzamento: 0..1 */
   avanzamento?: (quota: number, cosa: string) => void;
+  /** il numero che ogni scatto ha a schermo: con qualcuno escluso non è il suo posto qui */
+  numeri?: number[];
 }
 
 /**
@@ -870,7 +965,9 @@ export async function apriDritta(
  * Torna quanta parte della LARGHEZZA dello scatto precedente si rivede in
  * quello nuovo — che è poi la sovrapposizione, quella che si governa col
  * passo. Non l'area: il cielo e l'asfalto non danno punti, e su una facciata
- * bassa e larga l'area direbbe «poca» anche quando si sta larghissimi.
+ * bassa e larga l'area direbbe «poca» anche quando si sta larghissimi. Se
+ * invece ci si è mossi in altezza si guarda l'altezza: la larghezza lì è
+ * sempre tutta, e direbbe «buona» anche fra due scatti che si sfiorano.
  *
  * Le soglie vengono dal banco, non a occhio: dodici scatti sovrapposti al 55%
  * derivano di 41 px, al 67% di 10, all'81% di meno di 2.
@@ -887,7 +984,7 @@ export async function sovrapposizioneFra(
       // farebbe ognuno a modo suo
       return perLaRicerca(bmp, larghezza, altezza, 760).grigia;
     } finally {
-      if ('close' in bmp) bmp.close?.();
+      libera(bmp);
     }
   };
   const a = await apri(precedente);
@@ -897,13 +994,16 @@ export async function sovrapposizioneFra(
   const fb = caratteristiche(b, 500, 12);
   const all = omografiaFraScatti(abbina(fa, fb));
   if (!all || !allineamentoCredibile(all, b.w, b.h)) return null;
-  let x0 = Infinity;
-  let x1 = -Infinity;
+  const arrivo = applicaOmografia(all.H, { x: b.w / 2, y: b.h / 2 });
+  const inAltezza = Math.abs(arrivo.y - a.h / 2) / a.h > Math.abs(arrivo.x - a.w / 2) / a.w;
+  let da = Infinity;
+  let fin = -Infinity;
   for (const c of all.buone) {
-    x0 = Math.min(x0, c.a.x);
-    x1 = Math.max(x1, c.a.x);
+    const v = inAltezza ? c.a.y / a.h : c.a.x / a.w;
+    da = Math.min(da, v);
+    fin = Math.max(fin, v);
   }
-  return Math.max(0, Math.min(1, (x1 - x0) / a.w));
+  return Math.max(0, Math.min(1, fin - da));
 }
 
 export async function cuciPanoramica(
@@ -934,23 +1034,30 @@ export async function cuciPanoramica(
       scatti.push({ larghezza, altezza });
       ridotte.push(perLaRicerca(immagine, larghezza, altezza));
     } finally {
-      if ('close' in immagine) immagine.close?.();
+      libera(immagine);
     }
     avanti(0.05 + (0.1 * (i + 1)) / file.length, 'Apro gli scatti');
   }
 
   avanti(0.15, 'Cerco i punti in comune');
-  const rete = reteDiScatti(ridotte.map((r) => r.grigia));
+  const passi = reteAPassi(ridotte.map((r) => r.grigia));
+  let trovata: Rete | null = null;
+  while (!trovata) {
+    const p = passi.next();
+    if (p.done) {
+      trovata = p.value;
+    } else {
+      avanti(0.15 + 0.3 * p.value, 'Cerco i punti in comune');
+      await respiro();
+    }
+  }
+  const rete = trovata;
   if (rete.rotturaA !== null) {
-    throw new CucituraFallita(
-      `Lo scatto ${rete.rotturaA + 1} non si aggancia a nessuno di quelli prima. ` +
-        `Con «Ancora» fai uno scatto a metà strada, poi rimettilo in fila. ` +
-        'Serve più di un terzo di sovrapposizione con lo scatto precedente. ' +
-        'Davanti a una facciata piatta ci si può spostare di lato camminando; ' +
-        'se invece nell’inquadratura c’è roba vicina e roba lontana insieme, ' +
-        'bisogna girare sul posto, perché spostandosi scorrono in modo diverso ' +
-        'e nessuna prospettiva può rimetterle d’accordo.'
+    const staccata = new CucituraFallita(
+      `Lo scatto ${opzioni.numeri?.[rete.rotturaA] ?? rete.rotturaA + 1} non si aggancia a quelli prima.`
     );
+    staccata.rotturaA = rete.rotturaA;
+    throw staccata;
   }
 
   avanti(0.45, 'Metto in fila gli scatti');
@@ -967,7 +1074,7 @@ export async function cuciPanoramica(
   // pixel resterebbero trecento pixel di roba nuova per scatto, e su quelli
   // non si misura niente. Il tetto vero resta quello dei pixel totali.
   const latoMax = opzioni.latoMax ?? Math.min(16000, 4000 + 1000 * file.length);
-  const motivo = { testo: '' };
+  const motivo = { testo: '', numeri: opzioni.numeri };
   const disp = telaDaVerso(scatti, verso, latoMax, motivo);
   if (!disp) {
     throw new CucituraFallita(
@@ -994,9 +1101,8 @@ export async function cuciPanoramica(
   tela.height = disp.altezza;
   const ctx = tela.getContext('2d');
   if (!ctx) throw new CucituraFallita('Il dispositivo non permette di elaborare le immagini.');
-  ctx.fillStyle = '#0b0d10';
-  ctx.fillRect(0, 0, tela.width, tela.height);
   ctx.imageSmoothingQuality = 'high';
+  const daSfumare = latiDaSfumare(scatti, disp.verso);
   // SECONDA PASSATA: si riapre uno scatto per volta, si disegna, si richiude
   for (let i = 0; i < file.length; i++) {
     const { immagine } = await apri(file[i]);
@@ -1006,24 +1112,30 @@ export async function cuciPanoramica(
       // disegnare in un riquadro diverso vuol dire consegnare lo scatto in
       // un posto che l'omografia non ha mai visto
       const { larghezza, altezza } = scatti[i];
-      const sfumato = conBordoSfumato(immagine, larghezza, altezza, i > 0, i < file.length - 1);
-      disegnaDeformata(ctx, sfumato, larghezza, altezza, disp.verso[i]);
+      posa(ctx, immagine, larghezza, altezza, disp.verso[i], daSfumare[i]);
     } finally {
-      if ('close' in immagine) immagine.close?.();
+      libera(immagine);
     }
     avanti(0.5 + (0.45 * (i + 1)) / file.length, 'Cucio');
   }
+  // il fondo va per ultimo, e sotto a tutto: finché si cuce, trasparente vuol
+  // dire «qui non c'è ancora niente»
+  ctx.globalCompositeOperation = 'destination-over';
+  ctx.fillStyle = '#0b0d10';
+  ctx.fillRect(0, 0, tela.width, tela.height);
+  ctx.globalCompositeOperation = 'source-over';
 
   avanti(0.97, 'Salvo');
   const blob = await new Promise<Blob | null>((res) =>
     tela.toBlob(res, 'image/jpeg', opzioni.qualita ?? 0.9)
   );
+  libera(tela);
   if (!blob) throw new CucituraFallita('Non è stato possibile salvare la panoramica.');
   return {
     blob,
-    larghezza: tela.width,
-    altezza: tela.height,
-    copertura: mascheraCopertura(scatti, disp.verso, tela.width, tela.height),
+    larghezza: disp.larghezza,
+    altezza: disp.altezza,
+    copertura: mascheraCopertura(scatti, disp.verso, disp.larghezza, disp.altezza),
     errori: rete.legami.map((l: { errore: number }) => l.errore),
     scatti: file.length
   };

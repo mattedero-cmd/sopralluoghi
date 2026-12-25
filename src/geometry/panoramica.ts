@@ -803,7 +803,7 @@ export function telaDaVerso(
   scatti: Scatto[],
   verso: Omografia[],
   latoMax = 8000,
-  motivo?: { testo: string }
+  motivo?: { testo: string; numeri?: number[] }
 ): Disposizione | null {
   const dire = (t: string) => {
     if (motivo) motivo.testo = t;
@@ -852,7 +852,7 @@ export function telaDaVerso(
   for (let i = 0; i < n; i++) {
     if (!riquadroSano(verso[i], scatti[i].larghezza, scatti[i].altezza, 0.02, 60)) {
       return dire(
-        `Lo scatto ${i + 1} finisce di taglio: da questo punto di vista il suo piano ` +
+        `Lo scatto ${motivo?.numeri?.[i] ?? i + 1} finisce di taglio: da questo punto di vista il suo piano ` +
           'passa dietro l’obiettivo, e una foto piana non lo può contenere. ' +
           'Succede quando il giro è troppo largo: falla in due panoramiche più corte.'
       );
@@ -1038,8 +1038,35 @@ export function reteDiScatti(
   quante = ANGOLI,
   soglia = SOGLIA_ANGOLI
 ): Rete {
+  const passi = reteAPassi(immagini, salto, quante, soglia);
+  for (;;) {
+    const p = passi.next();
+    if (p.done) return p.value;
+  }
+}
+
+/**
+ * LA STESSA RETE, UN PASSO PER VOLTA: fra un passo e l'altro consegna a che
+ * punto è (0..1).
+ *
+ * Sono i conti più lunghi di tutto il cucito, e in un colpo solo lo schermo
+ * resta fermo finché non finiscono: con una fila lunga, sul telefono, sembra
+ * un blocco. Chi cuce si ferma un attimo fra un passo e l'altro e lo schermo
+ * respira.
+ */
+export function* reteAPassi(
+  immagini: Grigia[],
+  salto = 2,
+  quante = ANGOLI,
+  soglia = SOGLIA_ANGOLI
+): Generator<number, Rete> {
   const legami: LegameScatti[] = [];
-  const firme = immagini.map((img) => caratteristiche(img, quante, soglia));
+  const passi = Math.max(1, immagini.length * 2 - 1);
+  const firme: Caratteristica[][] = [];
+  for (const img of immagini) {
+    firme.push(caratteristiche(img, quante, soglia));
+    yield firme.length / passi;
+  }
   const prova = (i: number, j: number): LegameScatti | null => {
     const all = omografiaFraScatti(abbina(firme[i], firme[j]));
     if (!all || !allineamentoCredibile(all, immagini[j].w, immagini[j].h)) return null;
@@ -1071,8 +1098,78 @@ export function reteDiScatti(
       if (lontano) legami.push(lontano);
     }
     if (!vicino && !lontano) return { legami, rotturaA: j };
+    yield (immagini.length + j) / passi;
   }
   return { legami, rotturaA: null };
+}
+
+/** i lati di uno scatto che vanno sfumati sopra gli altri */
+export interface LatiSfumati {
+  sinistra: boolean;
+  destra: boolean;
+  alto: boolean;
+  basso: boolean;
+}
+
+/** quanti punti di prova per lato, per sapere dove due scatti si coprono */
+const PROVE = 12;
+
+/**
+ * QUALI LATI SI SFUMANO, guardando dove gli scatti cadono davvero.
+ *
+ * Uno scatto si posa SOPRA quelli già sulla tela, e il bordo che ci finisce
+ * sopra va sfumato, o si vede il gradino. Gli altri bordi no: sotto non c'è
+ * niente, e la sfumatura scoprirebbe il fondo scuro.
+ *
+ * Prima si dava per scontato di andare da sinistra a destra. Girando da destra
+ * verso sinistra la sfumatura finiva sui due bordi ESTERNI della panoramica —
+ * due fasce nere — e le giunzioni restavano nette; con una fila in altezza
+ * annerivano i fianchi di tutti gli scatti.
+ */
+export function latiDaSfumare(scatti: Scatto[], verso: Omografia[]): LatiSfumati[] {
+  const denominatore = (H: Omografia, p: Punto) => H[6] * p.x + H[7] * p.y + H[8];
+  return scatti.map((s, i) => {
+    const lati: LatiSfumati = { sinistra: false, destra: false, alto: false, basso: false };
+    for (let j = 0; j < i; j++) {
+      const sotto = scatti[j];
+      const indietro = invertiOmografia(verso[j]);
+      if (!indietro) continue;
+      const centro = applicaOmografia(verso[j], { x: sotto.larghezza / 2, y: sotto.altezza / 2 });
+      const davanti = Math.sign(denominatore(indietro, centro));
+      // dov'è, dentro lo scatto nuovo, la parte già coperta: il suo baricentro
+      let quanti = 0;
+      let sx = 0;
+      let sy = 0;
+      for (let r = 0; r < PROVE; r++) {
+        for (let c = 0; c < PROVE; c++) {
+          const u = (c + 0.5) / PROVE;
+          const v = (r + 0.5) / PROVE;
+          const q = applicaOmografia(verso[i], { x: u * s.larghezza, y: v * s.altezza });
+          // un punto dietro le spalle dello scatto sotto ricadrebbe dentro il
+          // suo riquadro, specchiato: non è coperto da niente
+          if (Math.sign(denominatore(indietro, q)) !== davanti) continue;
+          const p = applicaOmografia(indietro, q);
+          if (p.x < 0 || p.y < 0 || p.x > sotto.larghezza || p.y > sotto.altezza) continue;
+          quanti++;
+          sx += u - 0.5;
+          sy += v - 0.5;
+        }
+      }
+      if (quanti === 0) continue;
+      const dx = sx / quanti;
+      const dy = sy / quanti;
+      const forte = Math.max(Math.abs(dx), Math.abs(dy));
+      if (forte < 0.01) {
+        // preso dallo stesso punto: sta tutto sopra, e si sfuma tutto attorno
+        return { sinistra: true, destra: true, alto: true, basso: true };
+      }
+      // la mano non è un binario: qualche pixel di scarto nell'altro verso non
+      // è una giunzione, e sfumare anche quel lato si vedrebbe
+      if (Math.abs(dx) >= forte * 0.6) lati[dx < 0 ? 'sinistra' : 'destra'] = true;
+      if (Math.abs(dy) >= forte * 0.6) lati[dy < 0 ? 'alto' : 'basso'] = true;
+    }
+    return lati;
+  });
 }
 
 /** l'albero dei legami più saldi: il punto di partenza da cui rifinire */

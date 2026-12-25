@@ -25,10 +25,15 @@ import { Icona } from './Icona';
 import {
   allaMassimaDefinizione,
   chiediFotocamera,
+  eAccesa,
+  FOTOCAMERA_SPENTA,
+  miniaturaDi,
   obiettiviPosteriori,
   perchéNiente,
+  spegni,
   type Obiettivo
 } from './Panoramica';
+import { libera } from '../utils/cucitura';
 
 export function ScattoRapido({
   richiesta,
@@ -62,8 +67,9 @@ export function ScattoRapido({
   /** gli scatti ancora da salvare, in ordine */
   const coda = useRef<Blob[]>([]);
   const smaltendo = useRef(false);
-  const miniRef = useRef<string[]>([]);
-  miniRef.current = miniature;
+  /** scatti presi dal video e non ancora diventati una foto */
+  const inPosa = useRef(0);
+  const montato = useRef(true);
   /** le salvate lette da dentro `fine`: lo stato di React lì sarebbe vecchio */
   const salvateRef = useRef(0);
   salvateRef.current = salvate;
@@ -75,8 +81,18 @@ export function ScattoRapido({
   };
 
   const attacca = async (s: MediaStream) => {
-    for (const t of flusso.current?.getTracks() ?? []) t.stop();
+    // arrivata a mirino già chiuso: se non si spegne qui non la spegne nessuno
+    if (!montato.current) {
+      spegni(s);
+      return;
+    }
+    spegni(flusso.current);
     flusso.current = s;
+    s.getVideoTracks()[0]?.addEventListener('ended', () => {
+      if (flusso.current !== s || !montato.current) return;
+      setPronta(false);
+      setErrore(FOTOCAMERA_SPENTA);
+    });
     if (video.current) {
       video.current.srcObject = s;
       await video.current.play().catch(() => {});
@@ -112,25 +128,26 @@ export function ScattoRapido({
 
   useEffect(() => {
     let vivo = true;
+    montato.current = true;
     if (!richiesta) {
       setErrore(perchéNiente(new Error('senza-fotocamera')));
       return;
     }
     richiesta
-      .then((s) => {
+      .then(async (s) => {
         if (!vivo) {
-          for (const t of s.getTracks()) t.stop();
+          spegni(s);
           return;
         }
-        void attacca(s);
+        await attacca(eAccesa(s) ? s : await chiediFotocamera());
       })
       .catch((e) => {
         if (vivo) setErrore(perchéNiente(e));
       });
     return () => {
       vivo = false;
-      for (const t of flusso.current?.getTracks() ?? []) t.stop();
-      for (const u of miniRef.current) URL.revokeObjectURL(u);
+      montato.current = false;
+      spegni(flusso.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [richiesta]);
@@ -172,19 +189,20 @@ export function ScattoRapido({
     ctx.drawImage(v, 0, 0);
     setLampo(true);
     window.setTimeout(() => setLampo(false), 130);
+    inPosa.current++;
     canvas.toBlob(
       (b) => {
-        if (!b) return;
-        setScattate((n) => n + 1);
-        // l'ultima manciata basta: la striscia serve a dire «è entrata»,
-        // non a rivedere il sopralluogo
-        setMiniature((m) => {
-          const nuove = [...m, URL.createObjectURL(b)];
-          while (nuove.length > 8) URL.revokeObjectURL(nuove.shift()!);
-          return nuove;
-        });
-        coda.current.push(b);
-        void smaltisci();
+        inPosa.current--;
+        if (b) {
+          const mini = miniaturaDi(canvas, canvas.width, canvas.height);
+          setScattate((n) => n + 1);
+          // l'ultima manciata basta: la striscia serve a dire «è entrata»,
+          // non a rivedere il sopralluogo
+          setMiniature((m) => [...m, mini].slice(-8));
+          coda.current.push(b);
+          void smaltisci();
+        }
+        libera(canvas);
       },
       'image/jpeg',
       0.94
@@ -202,7 +220,10 @@ export function ScattoRapido({
   const fine = async () => {
     setChiudendo(true);
     const scade = Date.now() + 120_000;
-    while ((smaltendo.current || coda.current.length > 0) && Date.now() < scade) {
+    while (
+      (inPosa.current > 0 || smaltendo.current || coda.current.length > 0) &&
+      Date.now() < scade
+    ) {
       await new Promise((r) => window.setTimeout(r, 120));
     }
     setChiudendo(false);
@@ -288,7 +309,7 @@ export function ScattoRapido({
         ) : (
           miniature.map((u, i) => (
             <img
-              key={u}
+              key={scattate - miniature.length + i}
               src={u}
               alt={`Scatto ${scattate - miniature.length + i + 1}`}
               className="pano-mini"

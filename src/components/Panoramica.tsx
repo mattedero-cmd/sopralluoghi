@@ -9,33 +9,93 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Icona } from './Icona';
-import { inOrdineDiScatto, sovrapposizioneFra, cuciPanoramica, CucituraFallita, raddrizza, riquadroPieno } from '../utils/cucitura';
+import { ConfermaDialog, type RichiestaConferma } from './comuni';
+import {
+  apriDritta,
+  cuciPanoramica,
+  CucituraFallita,
+  inOrdineDiScatto,
+  libera,
+  raddrizza,
+  riquadroPieno,
+  sovrapposizioneFra
+} from '../utils/cucitura';
 import type { Punto } from '../db/types';
 import {
   maniglieDeiLatiQuad,
   quadConLato,
   quadConVertice,
+  quadSano,
   type Lato,
   type Quad
 } from '../geometry/ritaglio';
 import { mostraToast } from '../state/toast';
 
+/** com'è andato l'ultimo scatto, rispetto ai suoi vicini nella fila */
+interface Aggancio {
+  /** di quale scatto si parla */
+  id: string;
+  attesa: boolean;
+  /** quanto si sovrappone a quello prima; null = non si aggancia */
+  quanta: number | null;
+  /** solo per lo scatto messo in un buco: arriva fino a quello dopo? */
+  finoAlDopo?: boolean;
+}
+
 /** il colore dell'avviso: verde se si sta larghi, rosso se non si aggancia */
-function classeDellaPresa(p: { quanta: number | null; attesa: boolean }): string {
+function classeDellaPresa(p: Aggancio): string {
   if (p.attesa) return 'attesa';
   if (p.quanta === null) return 'male';
   if (p.quanta < 0.45) return 'male';
-  if (p.quanta < 0.6) return 'cosi';
+  if (p.quanta < 0.6 || p.finoAlDopo === false) return 'cosi';
   return 'bene';
 }
 
 interface Presa {
+  id: string;
   blob: Blob;
-  url: string;
-  larghezza: number;
-  altezza: number;
+  /** l'immagine piccola per le strisce: quella intera peserebbe cento volte tanto */
+  mini: string;
   tenuta: boolean;
 }
+
+let prossimaPresa = 0;
+const nuovaPresa = (blob: Blob, mini: string): Presa => ({
+  id: `presa${++prossimaPresa}`,
+  blob,
+  mini,
+  tenuta: true
+});
+
+/**
+ * LO SCATTO IN PICCOLO, per le strisce e la griglia. Mostrare quello intero
+ * vuol dire tenerlo aperto coi suoi dodici milioni di pixel: con una fila
+ * lunga il telefono finisce la memoria e chiude l'app.
+ */
+export function miniaturaDi(immagine: CanvasImageSource, larghezza: number, altezza: number): string {
+  const k = Math.min(1, 480 / Math.max(larghezza, altezza));
+  const tela = document.createElement('canvas');
+  tela.width = Math.max(1, Math.round(larghezza * k));
+  tela.height = Math.max(1, Math.round(altezza * k));
+  tela.getContext('2d')?.drawImage(immagine, 0, 0, tela.width, tela.height);
+  const url = tela.toDataURL('image/jpeg', 0.75);
+  libera(tela);
+  return url;
+}
+
+/** SPEGNE la fotocamera: finché una traccia è viva il telefono la tiene accesa */
+export function spegni(flusso: MediaStream | null | undefined): void {
+  for (const t of flusso?.getTracks() ?? []) t.stop();
+}
+
+/** una traccia fermata non si riaccende più: la fotocamera va chiesta di nuovo */
+export function eAccesa(flusso: MediaStream): boolean {
+  return flusso.getVideoTracks().some((t) => t.readyState === 'live');
+}
+
+/** il telefono si è ripreso la fotocamera: una telefonata, un'altra app */
+export const FOTOCAMERA_SPENTA =
+  'La fotocamera si è spenta: succede quando arriva una telefonata o la prende un’altra app. Tocca «Riprova».';
 
 type Fase = 'camera' | 'scelta' | 'lavoro' | 'ritaglio';
 
@@ -258,6 +318,10 @@ export function Panoramica({
 }) {
   const [fase, setFase] = useState<Fase>('camera');
   const [prese, setPrese] = useState<Presa[]>([]);
+  const [fotocamera, setFotocamera] = useState(richiesta);
+  /** lo scatto che non si aggancia: i prossimi vanno messi davanti a lui */
+  const [staccato, setStaccato] = useState<string | null>(null);
+  const [conferma, setConferma] = useState<RichiestaConferma | null>(null);
   const [lavoro, setLavoro] = useState({ quota: 0, cosa: '' });
   const [cucita, setCucita] = useState<{
     url: string;
@@ -266,18 +330,46 @@ export function Panoramica({
     scatti: number;
     copertura: { dati: Uint8ClampedArray; larghezza: number; altezza: number } | null;
   } | null>(null);
-  const preseRef = useRef<Presa[]>([]);
-  preseRef.current = prese;
 
-  // gli oggetti URL vanno liberati, o restano in memoria per tutta la sessione
-  useEffect(
-    () => () => {
-      for (const p of preseRef.current) URL.revokeObjectURL(p.url);
-    },
-    []
-  );
+  // l'indirizzo della panoramica va liberato, o resta in memoria per tutta la sessione
+  const indirizzo = cucita?.url;
+  useEffect(() => (indirizzo ? () => URL.revokeObjectURL(indirizzo) : undefined), [indirizzo]);
 
   const scelte = prese.filter((p) => p.tenuta);
+
+  /** in fondo alla fila, o nel buco se ce n'è uno */
+  const aggiungi = (p: Presa) =>
+    setPrese((v) => {
+      const dove = v.findIndex((x) => x.id === staccato);
+      return dove < 0 ? [...v, p] : [...v.slice(0, dove), p, ...v.slice(dove)];
+    });
+
+  /**
+   * ANCORA UNO SCATTO. La fotocamera si chiede di nuovo, e si chiede QUI nel
+   * gesto del dito: quella di prima si è spenta uscendo dal mirino, e una
+   * fotocamera spenta non si riaccende.
+   */
+  const ancora = () => {
+    const nuova = chiediFotocamera();
+    // il rifiuto lo racconta il mirino
+    nuova.catch(() => {});
+    setFotocamera(nuova);
+    setFase('camera');
+  };
+
+  /** gli scatti non sono salvati da nessuna parte: prima di buttarli si chiede */
+  const annulla = () => {
+    if (prese.length === 0) {
+      onChiudi();
+      return;
+    }
+    setConferma({
+      titolo: prese.length === 1 ? 'Butto via lo scatto?' : `Butto via i ${prese.length} scatti?`,
+      messaggio: 'Non sono ancora nel sopralluogo: uscendo adesso si perdono.',
+      testoConferma: 'Butta via',
+      onConferma: onChiudi
+    });
+  };
 
   const cuci = async () => {
     if (scelte.length < 2) {
@@ -288,8 +380,12 @@ export function Panoramica({
     try {
       const esito = await cuciPanoramica(
         scelte.map((s) => s.blob),
-        { avanzamento: (quota, cosa) => setLavoro({ quota, cosa }) }
+        {
+          avanzamento: (quota, cosa) => setLavoro({ quota, cosa }),
+          numeri: scelte.map((s) => prese.indexOf(s) + 1)
+        }
       );
+      setStaccato(null);
       setCucita({
         url: URL.createObjectURL(esito.blob),
         w: esito.larghezza,
@@ -306,33 +402,41 @@ export function Panoramica({
     } catch (e) {
       mostraToast(
         'errore',
-        e instanceof CucituraFallita || e instanceof Error ? e.message : 'Panoramica non riuscita.'
+        e instanceof CucituraFallita
+          ? e.message
+          : 'Panoramica non riuscita: una foto non si apre, o la memoria del telefono non basta. Prova con meno scatti.'
       );
+      const rotto = e instanceof CucituraFallita ? e.rotturaA : undefined;
+      setStaccato(rotto === undefined ? null : scelte[rotto].id);
       setFase('scelta');
     }
   };
 
   return (
     <div className="pano-schermo">
+      <ConfermaDialog richiesta={conferma} onChiudi={() => setConferma(null)} />
       {fase === 'camera' && (
         <Fotocamera
-          richiesta={richiesta}
+          richiesta={fotocamera}
           prese={prese}
-          onScatto={(p) => setPrese((v) => [...v, p])}
+          staccato={staccato}
+          onScatto={aggiungi}
+          onTogli={(id) => setPrese((v) => v.filter((p) => p.id !== id))}
           onFine={() => setFase(prese.length >= 2 ? 'scelta' : 'camera')}
-          onAnnulla={onChiudi}
+          onAnnulla={annulla}
         />
       )}
 
       {fase === 'scelta' && (
         <Scelta
           prese={prese}
+          staccato={staccato}
           onCambia={(i) =>
             setPrese((v) => v.map((p, k) => (k === i ? { ...p, tenuta: !p.tenuta } : p)))
           }
-          onAncora={() => setFase('camera')}
+          onAncora={ancora}
           onCuci={() => void cuci()}
-          onAnnulla={onChiudi}
+          onAnnulla={annulla}
         />
       )}
 
@@ -356,7 +460,10 @@ export function Panoramica({
             await onFatta(blob, cucita.scatti, w, h);
             onChiudi();
           }}
-          onAnnulla={onChiudi}
+          onIndietro={() => {
+            setCucita(null);
+            setFase('scelta');
+          }}
         />
       )}
     </div>
@@ -370,13 +477,17 @@ export function Panoramica({
 function Fotocamera({
   richiesta,
   prese,
+  staccato,
   onScatto,
+  onTogli,
   onFine,
   onAnnulla
 }: {
   richiesta: Promise<MediaStream> | null;
   prese: Presa[];
+  staccato: string | null;
   onScatto: (p: Presa) => void;
+  onTogli: (id: string) => void;
   onFine: () => void;
   onAnnulla: () => void;
 }) {
@@ -392,7 +503,16 @@ function Fotocamera({
   const [chiediTele, setChiediTele] = useState<string | null>(null);
   const galleria = useRef<HTMLInputElement>(null);
   /** quanto l'ultimo scatto si sovrappone al precedente: si guarda subito */
-  const [presa, setPresa] = useState<{ quanta: number | null; attesa: boolean } | null>(null);
+  const [presa, setPresa] = useState<Aggancio | null>(null);
+  /** di quale scatto si aspetta il conto: quello di prima può finire dopo */
+  const inConto = useRef('');
+  const montata = useRef(true);
+
+  // la fila intorno al prossimo scatto: chi ha prima, e chi ha dopo se va in un buco
+  const buco = prese.findIndex((p) => p.id === staccato);
+  const vicinoPrima = [...(buco < 0 ? prese : prese.slice(0, buco))].reverse().find((p) => p.tenuta);
+  const vicinoDopo = buco < 0 ? undefined : prese.slice(buco).find((p) => p.tenuta);
+  const numeroDi = (p: Presa) => prese.indexOf(p) + 1;
 
   const mostraMisura = (s: MediaStream) => {
     const g = s.getVideoTracks()[0]?.getSettings();
@@ -401,8 +521,18 @@ function Fotocamera({
   };
 
   const attacca = async (s: MediaStream) => {
-    for (const t of flusso.current?.getTracks() ?? []) t.stop();
+    // arrivata a mirino già chiuso: se non si spegne qui non la spegne nessuno
+    if (!montata.current) {
+      spegni(s);
+      return;
+    }
+    spegni(flusso.current);
     flusso.current = s;
+    s.getVideoTracks()[0]?.addEventListener('ended', () => {
+      if (flusso.current !== s || !montata.current) return;
+      setPronta(false);
+      setErrore(FOTOCAMERA_SPENTA);
+    });
     if (video.current) {
       video.current.srcObject = s;
       await video.current.play().catch(() => {});
@@ -452,24 +582,26 @@ function Fotocamera({
 
   useEffect(() => {
     let vivo = true;
+    montata.current = true;
     if (!richiesta) {
       setErrore(perchéNiente(new Error('senza-fotocamera')));
       return;
     }
     richiesta
-      .then((s) => {
+      .then(async (s) => {
         if (!vivo) {
-          for (const t of s.getTracks()) t.stop();
+          spegni(s);
           return;
         }
-        void attacca(s);
+        await attacca(eAccesa(s) ? s : await chiediFotocamera());
       })
       .catch((e) => {
         if (vivo) setErrore(perchéNiente(e));
       });
     return () => {
       vivo = false;
-      for (const t of flusso.current?.getTracks() ?? []) t.stop();
+      montata.current = false;
+      spegni(flusso.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [richiesta]);
@@ -496,22 +628,27 @@ function Fotocamera({
       ctx.drawImage(v, 0, 0);
       const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.94));
       if (!blob) return;
-      const prima = prese[prese.length - 1];
-      onScatto({
-        blob,
-        url: URL.createObjectURL(blob),
-        larghezza: canvas.width,
-        altezza: canvas.height,
-        tenuta: true
-      });
+      const nuova = nuovaPresa(blob, miniaturaDi(canvas, canvas.width, canvas.height));
+      libera(canvas);
+      onScatto(nuova);
       // SI GUARDA SUBITO se questo scatto si aggancia al precedente, e quanto.
       // Dopo, a casa, non si può più rimediare: qui basta rifarlo mezzo passo
       // indietro. Il conto gira per conto suo e non blocca l'otturatore.
-      if (prima) {
-        setPresa({ quanta: null, attesa: true });
-        void sovrapposizioneFra(prima.blob, blob)
-          .then((q) => setPresa({ quanta: q, attesa: false }))
-          .catch(() => setPresa(null));
+      if (vicinoPrima) {
+        const { id } = nuova;
+        inConto.current = id;
+        const mostra = (a: Aggancio | null) => {
+          if (inConto.current === id) setPresa(a);
+        };
+        mostra({ id, attesa: true, quanta: null });
+        void (async () => {
+          const quanta = await sovrapposizioneFra(vicinoPrima.blob, blob);
+          const finoAlDopo =
+            quanta !== null && vicinoDopo
+              ? (await sovrapposizioneFra(blob, vicinoDopo.blob)) !== null
+              : undefined;
+          mostra({ id, attesa: false, quanta, finoAlDopo });
+        })().catch(() => mostra(null));
       }
     } finally {
       setTimeout(() => setScattando(false), 250);
@@ -534,17 +671,40 @@ function Fotocamera({
    * resta dov'era.
    */
   const daGalleria = async (files: File[]) => {
+    let guaste = 0;
     for (const f of await inOrdineDiScatto(files)) {
-      const bitmap = await createImageBitmap(f).catch(() => null);
-      onScatto({
-        blob: f,
-        url: URL.createObjectURL(f),
-        larghezza: bitmap?.width ?? 0,
-        altezza: bitmap?.height ?? 0,
-        tenuta: true
-      });
-      bitmap?.close?.();
+      const aperta = await apriDritta(f).catch(() => null);
+      if (!aperta) {
+        guaste++;
+        continue;
+      }
+      onScatto(nuovaPresa(f, miniaturaDi(aperta.immagine, aperta.larghezza, aperta.altezza)));
+      libera(aperta.immagine);
     }
+    if (guaste > 0) {
+      mostraToast(
+        'errore',
+        guaste === 1
+          ? 'Una delle foto non si apre: l’ho lasciata fuori.'
+          : `${guaste} foto non si aprono: le ho lasciate fuori.`
+      );
+    }
+  };
+
+  /** quello che c'è da sapere sull'ultimo scatto, detto in modo da poterci rimediare */
+  const diceLaPresa = (p: Aggancio): string => {
+    if (p.attesa) return 'Controllo la sovrapposizione…';
+    if (p.quanta === null) return 'Questo scatto NON si aggancia al precedente: rifallo più vicino.';
+    const quanta = Math.round(p.quanta * 100);
+    if (p.finoAlDopo === false && vicinoDopo) {
+      return `Si aggancia, ma non arriva ancora allo scatto ${numeroDi(vicinoDopo)}: fanne un altro più avanti.`;
+    }
+    if (p.finoAlDopo) return 'Il buco è chiuso: tocca «Fine».';
+    if (p.quanta < 0.45) return `Poca sovrapposizione (${quanta}%): torna indietro di mezzo passo.`;
+    if (p.quanta < 0.6) {
+      return `Sovrapposizione ${quanta}%: stringi il passo, su una fila lunga si vede.`;
+    }
+    return `Buona sovrapposizione (${quanta}%).`;
   };
 
   return (
@@ -615,15 +775,23 @@ function Fotocamera({
         )}
         {presa && (
           <div className={`pano-presa ${classeDellaPresa(presa)}`}>
-            {presa.attesa
-              ? 'Controllo la sovrapposizione…'
-              : presa.quanta === null
-                ? 'Questo scatto NON si aggancia al precedente: rifallo più vicino.'
-                : presa.quanta < 0.45
-                  ? `Poca sovrapposizione (${Math.round(presa.quanta * 100)}%): torna indietro di mezzo passo.`
-                  : presa.quanta < 0.6
-                    ? `Sovrapposizione ${Math.round(presa.quanta * 100)}%: stringi il passo, su una fila lunga si vede.`
-                    : `Buona sovrapposizione (${Math.round(presa.quanta * 100)}%).`}
+            {diceLaPresa(presa)}
+            {!presa.attesa && presa.quanta === null && (
+              <button
+                onClick={() => {
+                  onTogli(presa.id);
+                  setPresa(null);
+                }}
+              >
+                Toglilo, lo rifaccio
+              </button>
+            )}
+          </div>
+        )}
+        {!presa && vicinoPrima && vicinoDopo && (
+          <div className="pano-presa cosi">
+            Inquadra a metà strada fra lo scatto {numeroDi(vicinoPrima)} e il {numeroDi(vicinoDopo)}:
+            va da solo al suo posto.
           </div>
         )}
       </div>
@@ -653,7 +821,7 @@ function Fotocamera({
           </span>
         ) : (
           prese.map((p, i) => (
-            <img key={p.url} src={p.url} alt={`Scatto ${i + 1}`} className="pano-mini" />
+            <img key={p.id} src={p.mini} alt={`Scatto ${i + 1}`} className="pano-mini" />
           ))
         )}
       </div>
@@ -685,36 +853,54 @@ function Fotocamera({
 
 function Scelta({
   prese,
+  staccato,
   onCambia,
   onAncora,
   onCuci,
   onAnnulla
 }: {
   prese: Presa[];
+  staccato: string | null;
   onCambia: (i: number) => void;
   onAncora: () => void;
   onCuci: () => void;
   onAnnulla: () => void;
 }) {
   const tenuti = prese.filter((p) => p.tenuta).length;
+  const rotto = prese.findIndex((p) => p.tenuta && p.id === staccato);
   return (
     <>
       <div className="pano-testa">
         <h2>Quali scatti tengo</h2>
-        <p className="aiuto">
-          Tocca uno scatto per escluderlo. Quelli esclusi vengono buttati: non entrano
-          nell’archivio. Devono restare in fila, da un capo all’altro.
-        </p>
+        {rotto >= 0 ? (
+          <p className="aiuto">
+            <strong>Lo scatto {rotto + 1} non si aggancia a quelli prima.</strong> Se è venuto male
+            toccalo, e resta fuori. Altrimenti manca un pezzo: con «Ancora» fanne uno a metà
+            strada, che ne riprenda più di un terzo da tutte e due le parti — va da solo al suo
+            posto. Davanti a un muro piatto puoi spostarti di lato; se nell’inquadratura c’è roba
+            vicina e roba lontana insieme, gira sul posto.
+          </p>
+        ) : (
+          <p className="aiuto">
+            Tocca uno scatto per escluderlo. Quelli esclusi vengono buttati: non entrano
+            nell’archivio. Devono restare in fila, da un capo all’altro.
+          </p>
+        )}
       </div>
       <div className="pano-griglia">
         {prese.map((p, i) => (
           <button
-            key={p.url}
-            className={`pano-scelta${p.tenuta ? ' tenuta' : ''}`}
+            key={p.id}
+            className={`pano-scelta${p.tenuta ? ' tenuta' : ''}${
+              p.tenuta && p.id === staccato ? ' staccata' : ''
+            }`}
             onClick={() => onCambia(i)}
           >
-            <img src={p.url} alt={`Scatto ${i + 1}`} />
+            <img src={p.mini} alt={`Scatto ${i + 1}`} />
             <span className="pano-numero">{i + 1}</span>
+            {p.tenuta && p.id === staccato && (
+              <span className="pano-staccata">Non si aggancia</span>
+            )}
             {p.tenuta && (
               <span className="pano-spunta">
                 <Icona nome="check" dimensione={18} />
@@ -748,14 +934,15 @@ function Ritaglio({
   altezza,
   copertura,
   onFatto,
-  onAnnulla
+  onIndietro
 }: {
   url: string;
   larghezza: number;
   altezza: number;
   copertura: { dati: Uint8ClampedArray; larghezza: number; altezza: number } | null;
   onFatto: (blob: Blob, w: number, h: number) => Promise<void>;
-  onAnnulla: () => void;
+  /** torna agli scatti: da lì si ricuce, o si esce */
+  onIndietro: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const immagine = useRef<HTMLImageElement | null>(null);
@@ -860,8 +1047,10 @@ function Ritaglio({
         onPointerMove={(e) => {
           if (!preso || !quad) return;
           const p = daSchermo(e);
-          if (preso.cosa === 'angolo') setQuad(quadConVertice(quad, preso.i, p));
-          else {
+          if (preso.cosa === 'angolo') {
+            const nuovo = quadConVertice(quad, preso.i, p);
+            if (quadSano(nuovo)) setQuad(nuovo);
+          } else {
             // il lato scivola seguendo la fuga: la prospettiva non si tocca
             const nuovo = quadConLato(quad, preso.i as Lato, p);
             if (nuovo) setQuad(nuovo);
@@ -932,8 +1121,8 @@ function Ritaglio({
         )}
       </div>
       <div className="pano-comandi">
-        <button className="btn" onClick={onAnnulla} disabled={inCorso}>
-          Annulla
+        <button className="btn" onClick={onIndietro} disabled={inCorso}>
+          Indietro
         </button>
         <button className="btn" onClick={() => void applica(true)} disabled={inCorso}>
           Tieni tutta

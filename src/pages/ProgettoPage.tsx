@@ -288,6 +288,15 @@ export function ProgettoPage({ id }: { id: string }) {
       richiesta.catch(() => {});
       setPanoramicaAperta({ richiesta });
     }
+    // uscendo dalla pagina il segno si toglie: vale solo per un ricaricamento,
+    // o rientrando nel progetto la fotocamera si accenderebbe da sola
+    return () => {
+      try {
+        sessionStorage.removeItem(SEGNO_PANORAMICA);
+      } catch {
+        /* niente sessionStorage: non c'era nemmeno il segno */
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 

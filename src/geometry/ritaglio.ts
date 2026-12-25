@@ -103,6 +103,24 @@ export function quadConVertice(quad: Quad, vertice: number, punto: Punto): Quad 
 }
 
 /**
+ * IL RITAGLIO È ANCORA UN QUADRILATERO? Un angolo portato oltre il lato di
+ * fronte lo incrocia a farfalla, e quello che se ne ricava non è più la foto:
+ * l'angolo si ferma lì.
+ */
+export function quadSano(quad: Quad): boolean {
+  return quad.every((p, i) => {
+    const q = quad[(i + 1) % 4];
+    const r = quad[(i + 2) % 4];
+    const uno = { x: q.x - p.x, y: q.y - p.y };
+    const due = { x: r.x - q.x, y: r.y - q.y };
+    // il seno dell'angolo: sotto un grado e mezzo i due lati sono una riga sola
+    return (
+      uno.x * due.y - uno.y * due.x > 0.025 * Math.hypot(uno.x, uno.y) * Math.hypot(due.x, due.y)
+    );
+  });
+}
+
+/**
  * LE RETTE DEI QUATTRO LATI, per verificare che spostandone uno gli altri non
  * si muovano: è la promessa che il gesto fa a chi lo usa.
  */
