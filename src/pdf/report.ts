@@ -11,7 +11,7 @@ import { nestingDiProgetto } from '../db/repository';
 import { contenutoNesting } from './nesting';
 import { collageDaAllegare, contenutoPorte } from './porte';
 import { essenzeDaPezzi, migraDocumento, type DocumentoNesting } from '../utils/documentoNesting';
-import { pdfMake } from './engine';
+import { creaBlobPdf } from './engine';
 import type { Content, TDocumentDefinitions } from 'pdfmake/interfaces';
 import { db } from '../db/db';
 import type { Annotazione, Cartella, Progetto, Punto, Quota, QuotaPoligono, StatoMisura } from '../db/types';
@@ -585,16 +585,6 @@ function documentoReport(args: {
     },
     defaultStyle: { fontSize: 11 }
   };
-}
-
-function creaBlobPdf(def: TDocumentDefinitions): Promise<Blob> {
-  return new Promise<Blob>((resolve, reject) => {
-    try {
-      pdfMake.createPdf(def).getBlob((blob) => resolve(blob));
-    } catch (e) {
-      reject(e instanceof Error ? e : new Error('Errore nella generazione del PDF.'));
-    }
-  });
 }
 
 /**
@@ -1798,7 +1788,10 @@ async function blobInDataUrlRidotto(blob: Blob, latoMax: number): Promise<string
   if (!ctx) throw new Error('Canvas non disponibile.');
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/jpeg', 0.82);
+  const url = canvas.toDataURL('image/jpeg', 0.82);
+  // iPhone conta le tele finché non le butta da sé: con tante foto finivano
+  canvas.width = canvas.height = 0;
+  return url;
 }
 
 // ---------------------------------------------------------------------------

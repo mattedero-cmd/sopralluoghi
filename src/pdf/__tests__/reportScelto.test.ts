@@ -5,13 +5,9 @@ import type { TDocumentDefinitions } from 'pdfmake/interfaces';
 /** il documento così com'è un attimo prima di diventare PDF */
 let documento: TDocumentDefinitions | null = null;
 vi.mock('../engine', () => ({
-  pdfMake: {
-    createPdf: (def: TDocumentDefinitions) => ({
-      getBlob: (fatto: (b: Blob) => void) => {
-        documento = def;
-        fatto(new Blob(['pdf']));
-      }
-    })
+  creaBlobPdf: async (def: TDocumentDefinitions) => {
+    documento = def;
+    return new Blob(['pdf']);
   }
 }));
 

@@ -1,5 +1,5 @@
 import type { Content, TDocumentDefinitions, TableCell } from 'pdfmake/interfaces';
-import { pdfMake, COLORI_PDF } from './engine';
+import { COLORI_PDF, creaBlobPdf } from './engine';
 import { leggiImpostazioni } from '../db/repository';
 import { impaginaLastra, type AreaPagina, type DisegnoLastra } from './disegnoNesting';
 import { colonneConsigliate, spezzaInColonne, type Colonna } from './colonne';
@@ -769,7 +769,5 @@ export async function generaPdfNesting(
     })
   };
 
-  return new Promise<Blob>((resolve) => {
-    pdfMake.createPdf(def).getBlob((blob) => resolve(blob));
-  });
+  return creaBlobPdf(def);
 }

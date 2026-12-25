@@ -1,5 +1,5 @@
 import type { Content, TableCell, TDocumentDefinitions } from 'pdfmake/interfaces';
-import { pdfMake, COLORI_PDF } from './engine';
+import { COLORI_PDF, creaBlobPdf } from './engine';
 import type { Cliente, Preventivo, Progetto } from '../db/types';
 import { leggiImpostazioni } from '../db/repository';
 import { calcolaTotali, importoVoce, nomeRegime } from '../fiscale/calcolo';
@@ -156,11 +156,5 @@ export async function generaPdfPreventivo(
     defaultStyle: { fontSize: 11 }
   };
 
-  return new Promise<Blob>((resolve, reject) => {
-    try {
-      pdfMake.createPdf(def).getBlob((blob) => resolve(blob));
-    } catch (e) {
-      reject(e instanceof Error ? e : new Error('Errore nella generazione del PDF.'));
-    }
-  });
+  return creaBlobPdf(def);
 }

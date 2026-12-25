@@ -114,6 +114,7 @@ export function PannelloOpzioniPdf({
           urlRef.current = u;
           setUrlPdf(u);
           setBlobPdf(blob);
+          setErroreAnteprima(false);
           setGenerando(false);
         })
         .catch(() => {

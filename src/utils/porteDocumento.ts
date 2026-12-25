@@ -150,6 +150,7 @@ async function pagineInImmagini(blob: Blob, larghezzaPx = 1400): Promise<string[
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     await pagina.render({ canvasContext: ctx, viewport }).promise;
     pagine.push(canvas.toDataURL('image/jpeg', 0.85));
+    canvas.width = canvas.height = 0;
   }
   await pdf.destroy();
   return pagine;
