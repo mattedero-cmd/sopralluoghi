@@ -76,7 +76,11 @@ import {
   firmaStrisce,
   modoPorta,
   riepiloghiStrisce,
+  eRigaKit,
   essenzeKit,
+  legameKit,
+  legameTelo,
+  seguePorta,
   sincronizzaKit,
   type ModoPorta
 } from '../utils/portePiano';
@@ -273,6 +277,43 @@ function leggiBozza(): Bozza | null {
   }
 }
 
+/**
+ * LA BOZZA LASCIATA A METÀ NON SI BUTTA.
+ *
+ * Il posto della bozza è uno solo: aprendo un altro piano, o cominciandone uno
+ * nuovo, quella mai salvata ci spariva sotto senza una parola — trenta misure
+ * battute a mano. Prima di lasciarle il posto la si mette in archivio, dove si
+ * ritrova. Quella vuota e i mobili d'esempio no: non sono lavoro di nessuno.
+ */
+async function salvaBozzaLasciata(
+  documento: DocumentoNesting,
+  dove: { cartellaId?: string | null; progettoId?: string | null } = {}
+): Promise<void> {
+  const pezzi = (d: DocumentoNesting) => JSON.stringify(d.materiali.map((m) => m.pezzi));
+  if (documento.materiali.every((m) => m.pezzi.length === 0)) return;
+  if (pezzi(documento) === pezzi(documentoEsempio())) return;
+  await unaVolta('bozza-lasciata', async () => {
+    const senzaNome = documento.nome === documentoVuoto().nome;
+    const nome = senzaNome ? `Bozza del ${formattaData(Date.now())}` : documento.nome;
+    const id = nuovoId();
+    const salvato = { ...documento, nome };
+    try {
+      await salvaNesting(id, nome, salvato, {
+        cartellaId: dove.cartellaId ?? null,
+        ...(dove.progettoId ? { progettoId: dove.progettoId } : {})
+      });
+    } catch {
+      return; // il repository ha già detto che non c'è posto
+    }
+    // la bozza è ancora lei? allora adesso è quel lavoro, e non si salva due volte
+    const ora = leggiBozza();
+    if (ora && !ora.idArchivio && pezzi(ora.documento) === pezzi(documento)) {
+      scriviBozza({ documento: salvato, idArchivio: id, inSospeso: false });
+    }
+    mostraToast('info', `Il piano che stavi facendo è in archivio: «${nome}».`, 7000);
+  });
+}
+
 export function NestingPage({
   id,
   nuovo,
@@ -287,6 +328,12 @@ export function NestingPage({
   // un lavoro nuovo dentro una cartella parte pulito, non dalla bozza
   const bozza = useMemo(() => (nuovo ? null : leggiBozza()), [id, nuovo]);
   const iniziale = id ? null : bozza;
+  // si apre altro, e c'è una bozza mai archiviata: prima di prenderle il posto
+  // la si mette al sicuro
+  const [lasciata] = useState(() => (id || nuovo ? leggiBozza() : null));
+  useEffect(() => {
+    if (lasciata && !lasciata.idArchivio) void salvaBozzaLasciata(lasciata.documento);
+  }, [lasciata]);
   const [doc, setDoc] = useState<DocumentoNesting>(
     () => iniziale?.documento ?? (nuovo ? documentoVuoto() : documentoEsempio())
   );
@@ -316,10 +363,26 @@ export function NestingPage({
    * il sopralluogo, e i due nomi divergono. Per i file che escono dall'app
    * comanda il progetto, perché è quello che il cliente riconosce.
    */
-  const progetto = useLiveQuery(
-    () => (progettoId ? db.progetti.get(progettoId) : undefined),
-    [progettoId]
-  );
+  /*
+   * PROGETTO, PORTE E CONTO INSIEME, E DI CHI SONO. Cambiando progetto la
+   * lettura viva ridà per un attimo la risposta di prima: aprendo un piano
+   * voleva dire «nessuna porta», e l'essenza dei kit spariva e rinasceva col
+   * rotolo di partenza a ogni apertura.
+   */
+  const letto = useLiveQuery(async () => {
+    if (!progettoId) return { di: null, porte: [] as Porta[], conto: new Map<string, number>() };
+    const [progetto, porte, conto] = await Promise.all([
+      db.progetti.get(progettoId),
+      portePerProgetto(progettoId),
+      contaPorte(progettoId)
+    ]);
+    return { di: progettoId, progetto, porte, conto };
+  }, [progettoId]);
+  const sopralluogo = letto?.di === progettoId ? letto : undefined;
+  const progetto = sopralluogo?.progetto;
+  // PORTE del sopralluogo: tipi, e quante ne dicono le etichette sulle foto
+  const porteProgetto = sopralluogo?.porte;
+  const contoPorte = sopralluogo?.conto;
   const [cartellaId, setCartellaId] = useState<string | null | undefined>(() => {
     if (nuovo) return dentro ?? null;
     if (!id && !iniziale?.idArchivio && dentro) return dentro;
@@ -337,22 +400,15 @@ export function NestingPage({
    * modificarlo.
    */
   const inArchivio = useRef<DocumentoNesting | null>(null);
-  // PORTE del sopralluogo: tipi, e quante ne dicono le etichette sulle foto
-  const porteProgetto = useLiveQuery(
-    () => (progettoId ? portePerProgetto(progettoId) : Promise.resolve([] as Porta[])),
-    [progettoId]
-  );
-  const contoPorte = useLiveQuery(
-    () => (progettoId ? contaPorte(progettoId) : Promise.resolve(new Map<string, number>())),
-    [progettoId]
-  );
   /** piano delle bobine delle porte a strisce, aperto a tutto schermo */
   const [pianoStrisce, setPianoStrisce] = useState(false);
   // l'essenza dei kit segue porte, etichette e scelte, da sola
   useEffect(() => {
-    if (caricamento || !porteProgetto || !contoPorte) return;
+    // finché non si è letto il sopralluogo non si sa che porte ci sono: rifare
+    // i kit adesso vorrebbe dire svuotarli
+    if (caricamento || !progetto || !porteProgetto || !contoPorte) return;
     setDoc((d) => {
-      const k = sincronizzaKit(d, porteProgetto, contoPorte, progetto?.preset);
+      const k = sincronizzaKit(d, porteProgetto, contoPorte, progetto.preset);
       // nessuna porta più a strisce: il vecchio piano delle bobine non vale
       const strisce = porteProgetto.some(
         (p) => modoPorta(k.porte, p.id) === 'strisce' && (contoPorte.get(p.id) ?? 0) > 0
@@ -363,6 +419,7 @@ export function NestingPage({
     // anche la venatura dell'essenza dei kit: decide il verso dei pezzi
   }, [
     caricamento,
+    !progetto,
     porteProgetto,
     contoPorte,
     doc.porte?.modi,
@@ -370,6 +427,10 @@ export function NestingPage({
     progetto?.preset?.materiali,
     essenzeKit(doc.porte)
       .map((id) => doc.materiali.find((m) => m.id === id)?.venatura ?? '')
+      .join('|'),
+    // i pezzi portati fuori dal kit: tolti di là, tornano nel kit
+    doc.materiali
+      .flatMap((m) => m.pezzi.filter((p) => p.kit).map((p) => `${m.id}:${p.id}:${p.quantita}`))
       .join('|')
   ]);
   const impostaModoPorta = (id: string, modo: ModoPorta) =>
@@ -662,8 +723,13 @@ export function NestingPage({
     // trapezi, non rettangoli (vedi geometry/pannelli)
     const teli = teliDelPezzo(pezzo, p);
     if (teli.length <= 1) return;
-    const nati = teli.map((t, i) => ({
-      ...pezzo,
+    // il pezzo di una porta resta della sua porta anche a teli: insieme valgono
+    // uno, e il kit non lo rifà intero
+    const { kit: _kit, ...intero } = pezzo;
+    const legame = legameKit(doc, mat.id, pezzo);
+    const gruppo = nuovoId();
+    const nati = teli.map((t, i): PezzoNesting => ({
+      ...intero,
       forma: t.forma,
       larghezza: arrotondaMm(t.larghezza),
       altezza: arrotondaMm(t.altezza),
@@ -671,7 +737,8 @@ export function NestingPage({
       vertici: t.vertici?.map((q): [number, number] => [arrotondaMm(q[0]), arrotondaMm(q[1])]),
       id: nuovoId(),
       nome: codicePannello(pezzo.nome || 'Pezzo', i),
-      tinta: prossimaTinta(mat.pezzi.length + i)
+      tinta: prossimaTinta(mat.pezzi.length + i),
+      ...(legame ? { kit: legameTelo(legame, pezzo, gruppo, i) } : {})
     }));
     const posizione = mat.pezzi.findIndex((x) => x.id === id);
     const pezzi = [...mat.pezzi];
@@ -1027,7 +1094,8 @@ export function NestingPage({
       for (const p of letti) {
         const bersaglio = trova(p.materiale);
         if (sostituisci && !svuotati.has(bersaglio.id)) {
-          bersaglio.pezzi = [];
+          // i pezzi delle porte non sono un elenco battuto a mano: restano
+          bersaglio.pezzi = bersaglio.pezzi.filter(seguePorta);
           bersaglio.orientamenti = {};
           svuotati.add(bersaglio.id);
         }
@@ -1049,7 +1117,9 @@ export function NestingPage({
       // «sostituisci» su una lista già divisa per essenza rimpiazza l'intero
       // elenco: restano solo le essenze nominate nel testo incollato
       if (sostituisci && conIntestazioni) {
-        const rimasti = materiali.filter((m) => toccati.has(m.id));
+        const rimasti = materiali.filter(
+          (m) => toccati.has(m.id) || m.pezzi.some(seguePorta)
+        );
         if (rimasti.length > 0) materiali = rimasti;
       }
 
@@ -1368,7 +1438,12 @@ export function NestingPage({
           <button
             className="btn icona piccolo"
             aria-label={`Elimina l’essenza ${mat.nome}`}
-            disabled={doc.materiali.length <= 1}
+            title={
+              mat.pezzi.some(eRigaKit)
+                ? 'Qui ci sono le porte in kit: per toglierle scegli «Strisce»'
+                : 'Elimina l’essenza con la sua lista'
+            }
+            disabled={doc.materiali.length <= 1 || mat.pezzi.some(eRigaKit)}
             onClick={() =>
               mat.pezzi.length === 0
                 ? eliminaMateriale(mat.id)
@@ -1530,6 +1605,13 @@ export function NestingPage({
             </button>
           </div>
         )}
+        {mat.pezzi.some(seguePorta) && (
+          <p className="nest-sub">
+            {mat.pezzi.some(eRigaKit)
+              ? 'I pezzi delle porte seguono il sopralluogo: misure e numero si cambiano dalla porta. Per tagliarne qualcuno su un altro rotolo spuntalo e tocca «Altro supporto…»: nel kit restano gli altri.'
+              : 'I pezzi con la sigla vengono dalle porte in kit e ne seguono le misure. Togliendoli da qui tornano nel kit.'}
+          </p>
+        )}
         {mat.pezzi.length > 0 && (
           <div className="nest-tabella" ref={rifTabella}>
             <div className="nest-intestazione">
@@ -1549,6 +1631,14 @@ export function NestingPage({
             {mat.pezzi.map((p) => {
               const fuori = fuoriPerPezzo.get(p.id) ?? 0;
               const totale = Math.max(0, Math.round(p.quantita) || 0);
+              // nome e misure li dice la porta: qui si leggono, scriverli
+              // vorrebbe dire vederli tornare com'erano alla prossima apertura
+              const diPorta = seguePorta(p);
+              const ferma = (v: number, eti: string) => (
+                <span className="c nest-fissa" title={`${eti}: la dice la porta`}>
+                  {formattaNumero(v)}
+                </span>
+              );
               return (
               <div
                 className={`nest-riga${fuori > 0 ? ' fuori' : ''}${
@@ -1573,6 +1663,7 @@ export function NestingPage({
                   type="text"
                   aria-label="Nome del pezzo"
                   value={p.nome}
+                  readOnly={diPorta}
                   onChange={(e) => aggiornaPezzo(p.id, { nome: e.target.value })}
                 />
                 <span className="nest-misure">
@@ -1581,6 +1672,7 @@ export function NestingPage({
                   <select
                     className="nest-forma"
                     aria-label="Forma del pezzo"
+                    disabled={diPorta}
                     value={formaDi(p)}
                     onChange={(e) => {
                       const f = e.target.value as FormaPezzo;
@@ -1618,6 +1710,8 @@ export function NestingPage({
                     <span className="c nest-fissa" title={misureForma(p)}>
                       {formattaNumero(p.larghezza)}×{formattaNumero(p.altezza)}
                     </span>
+                  ) : diPorta ? (
+                    ferma(p.larghezza, 'Larghezza')
                   ) : (
                     <CampoNumero
                       etichetta={etichetteMisure(formaDi(p)).l}
@@ -1637,6 +1731,8 @@ export function NestingPage({
                     <span className="c nest-vuota" aria-hidden="true">
                       —
                     </span>
+                  ) : diPorta ? (
+                    ferma(p.altezza, 'Altezza')
                   ) : etichetteMisure(formaDi(p)).a !== null ? (
                     <CampoNumero
                       etichetta={etichetteMisure(formaDi(p)).a!}
@@ -1663,14 +1759,18 @@ export function NestingPage({
                       —
                     </span>
                   )}
-                  <CampoNumero
-                    etichetta="Quantità"
-                    classe="c"
-                    min={1}
-                    intero
-                    valore={p.quantita}
-                    onCambia={(v) => aggiornaPezzo(p.id, { quantita: v })}
-                  />
+                  {eRigaKit(p) ? (
+                    ferma(p.quantita, 'Quantità')
+                  ) : (
+                    <CampoNumero
+                      etichetta="Quantità"
+                      classe="c"
+                      min={1}
+                      intero
+                      valore={p.quantita}
+                      onCambia={(v) => aggiornaPezzo(p.id, { quantita: v })}
+                    />
+                  )}
                   {/* senza venatura la rotazione è sempre libera: la spunta
                       non avrebbe nulla da vincolare */}
                   <span className="nest-ruota">
@@ -1678,11 +1778,13 @@ export function NestingPage({
                       type="checkbox"
                       aria-label="Rotazione di 90° consentita"
                       checked={mat.venatura === 'nessuna' ? true : p.ruotabile}
-                      disabled={mat.venatura === 'nessuna'}
+                      disabled={mat.venatura === 'nessuna' || eRigaKit(p)}
                       title={
                         mat.venatura === 'nessuna'
                           ? 'Senza venatura i pezzi si girano sempre'
-                          : 'Rotazione di 90° consentita'
+                          : eRigaKit(p)
+                            ? 'La venatura va per il lato lungo del pezzo: non si gira'
+                            : 'Rotazione di 90° consentita'
                       }
                       onChange={(e) => aggiornaPezzo(p.id, { ruotabile: e.target.checked })}
                     />
@@ -1691,6 +1793,8 @@ export function NestingPage({
                 <button
                   className="btn icona piccolo"
                   aria-label={`Rimuovi ${p.nome}`}
+                  style={eRigaKit(p) ? { visibility: 'hidden' } : undefined}
+                  title={p.kit ? 'Togli da qui: il pezzo torna nel kit della porta' : undefined}
                   onClick={() =>
                     aggiornaMat({ pezzi: mat.pezzi.filter((x) => x.id !== p.id) })
                   }
@@ -1734,12 +1838,21 @@ export function NestingPage({
               {selezionati.length > 0 ? `Sposta ${selezionati.length} pezzi` : 'Sposta pezzi'}
             </button>
           )}
-          {mat.pezzi.length > 0 && (
+          {mat.pezzi.some((p) => !eRigaKit(p)) && (
             <button
               className="btn icona"
               aria-label="Svuota la lista dell’essenza"
               title="Svuota la lista"
-              onClick={() => aggiornaMat({ pezzi: [], orientamenti: {} })}
+              onClick={() => {
+                const via = mat.pezzi.filter((p) => !eRigaKit(p)).length;
+                setConferma({
+                  titolo: `Svuotare la lista di «${mat.nome || 'senza nome'}»?`,
+                  messaggio: `${via === 1 ? 'Va via 1 pezzo' : `Vanno via ${via} pezzi`}. L’operazione NON è annullabile.`,
+                  testoConferma: 'Svuota',
+                  onConferma: () =>
+                    aggiornaMat({ pezzi: mat.pezzi.filter(eRigaKit), orientamenti: {} })
+                });
+              }}
             >
               <Icona nome="cestino" dimensione={18} />
             </button>
@@ -2092,6 +2205,7 @@ export function NestingPage({
             }
             // l'indirizzo è già il suo (si era cominciato un lavoro nuovo da
             // qui): la pagina non cambia da sola, e lo si rilegge a mano
+            if (!idArchivio) void salvaBozzaLasciata(doc, { cartellaId, progettoId });
             setCaricamento(true);
             setApertura({ id: lavoro.id, ripresa: false });
           }}
@@ -2104,12 +2218,14 @@ export function NestingPage({
           }}
           onNuovo={() => {
             void scrittura.subito();
+            if (!idArchivio) void salvaBozzaLasciata(doc, { cartellaId, progettoId });
             setDoc(documentoVuoto());
             setIdArchivio(null);
             setApri(false);
           }}
           onEsempio={() => {
             void scrittura.subito();
+            if (!idArchivio) void salvaBozzaLasciata(doc, { cartellaId, progettoId });
             setDoc(documentoEsempio());
             setIdArchivio(null);
             setApri(false);

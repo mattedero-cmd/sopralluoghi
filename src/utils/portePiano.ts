@@ -14,11 +14,13 @@
  *   e un riepilogo per il PDF.
  *
  * I pezzi dell'essenza dei kit si rifanno da soli quando cambiano le porte, le
- * etichette o la scelta: non si modificano a mano.
+ * etichette o la scelta: non si modificano a mano. Si possono però portare su
+ * un altro rotolo o dividere in teli: restano legati alla loro porta, e il kit
+ * tiene solo quelli che avanzano.
  */
 
 import type { Porta, PresetProgetto, Venatura } from '../db/types';
-import type { PezzoNesting } from '../geometry/nesting';
+import type { LegameKit, PezzoNesting } from '../geometry/nesting';
 import type { DocumentoNesting, MaterialeNesting } from './documentoNesting';
 import { materialeNuovo } from './documentoNesting';
 import { nuovoId } from './id';
@@ -150,6 +152,126 @@ export function essenzeKit(porte: PorteNesting | undefined): string[] {
   ];
 }
 
+/** la riga che il kit si fa da solo; le altre della sua essenza le ha messe una mano */
+export const eRigaKit = (p: PezzoNesting): boolean => !p.kit && p.id.startsWith('porta-');
+
+/** la riga segue una porta: sta nel suo kit, o ne è uscita per un altro rotolo */
+export const seguePorta = (p: PezzoNesting): boolean => !!p.kit || eRigaKit(p);
+
+/** la sigla senza la porta: «PA-E-MDX» → «E-MDX» */
+const siglaCorta = (nome: string) => nome.slice(nome.indexOf('-') + 1);
+/** «porta-<porta>-»: le righe di una stessa porta */
+const suaPorta = (idRiga: string) => idRiga.slice(0, idRiga.lastIndexOf('-') + 1);
+const copieDi = (p: PezzoNesting) => Math.max(0, Math.round(p.quantita) || 0);
+const uguali = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const daPiccola = (a: number, b: number): [number, number] => (a <= b ? [a, b] : [b, a]);
+
+/**
+ * Il legame da dare a una riga che esce dal suo kit (vedi `LegameKit`); niente
+ * per i pezzi che non vengono da una porta.
+ */
+export function legameKit(
+  doc: DocumentoNesting,
+  essenza: string,
+  p: PezzoNesting
+): LegameKit | undefined {
+  if (p.kit || !eRigaKit(p)) return p.kit;
+  const via = doc.materiali.flatMap((m) => m.pezzi.filter((q) => q.kit?.id === p.id));
+  return {
+    id: p.id,
+    sigla: siglaCorta(p.nome),
+    materiale:
+      Object.entries(doc.porte?.kitPerMateriale ?? {}).find(([, id]) => id === essenza)?.[0] ?? '',
+    // tutte le porte: quelle rimaste nel kit e quelle già portate via
+    su: copieDi(p) + distribuisci(via, null).via
+  };
+}
+
+/** Il legame dei teli in cui si divide un pezzo di porta: insieme valgono uno. */
+export function legameTelo(l: LegameKit, p: PezzoNesting, gruppo: string, n: number): LegameKit {
+  return { ...l, telo: { gruppo, n, intero: daPiccola(p.larghezza, p.altezza) } };
+}
+
+/**
+ * QUANTE COPIE STANNO FUORI DAL KIT, riga per riga.
+ *
+ * Con `tutte` (le porte di adesso) le quantità seguono le porte: se erano
+ * state portate via tutte, quelle in più vanno con loro; se le porte calano
+ * sotto quelle portate via, avanzano le ultime. Finché il numero di porte è
+ * lo stesso comanda quello che c'è scritto.
+ */
+function distribuisci(
+  righe: PezzoNesting[],
+  tutte: number | null
+): { copie: Map<string, number>; via: number } {
+  const copie = new Map(righe.map((r) => [r.id, copieDi(r)]));
+  // un pezzo intero fa gruppo da solo; i teli di un pezzo fanno un gruppo, e
+  // un telo può stare in più righe (una parte su un altro rotolo)
+  const gruppi = new Map<string, Map<number, string[]>>();
+  for (const r of righe) {
+    const g = r.kit?.telo?.gruppo ?? r.id;
+    const n = r.kit?.telo?.n ?? 0;
+    const teli = gruppi.get(g) ?? new Map<number, string[]>();
+    teli.set(n, [...(teli.get(n) ?? []), r.id]);
+    gruppi.set(g, teli);
+  }
+  const somma = (ids: string[]) => ids.reduce((t, id) => t + (copie.get(id) ?? 0), 0);
+  const coperte = (g: Map<number, string[]>) => Math.max(0, ...[...g.values()].map(somma));
+  const elenco = [...gruppi.values()];
+  const totale = () => elenco.reduce((t, g) => t + coperte(g), 0);
+
+  const prima = righe[0]?.kit?.su ?? 0;
+  if (tutte !== null && elenco.length > 0 && tutte !== prima) {
+    if (tutte > prima && totale() >= prima) {
+      const mancano = tutte - totale();
+      if (mancano > 0) {
+        for (const ids of elenco[elenco.length - 1].values()) {
+          copie.set(ids[0], (copie.get(ids[0]) ?? 0) + mancano);
+        }
+      }
+    } else if (tutte < prima) {
+      let avanzano = totale() - tutte;
+      for (const g of [...elenco].reverse()) {
+        if (avanzano <= 0) break;
+        const cera = coperte(g);
+        const resta = Math.max(0, cera - avanzano);
+        avanzano -= cera - resta;
+        for (const ids of g.values()) {
+          let togli = somma(ids) - resta;
+          for (const id of [...ids].reverse()) {
+            if (togli <= 0) break;
+            const n = Math.min(togli, copie.get(id) ?? 0);
+            copie.set(id, (copie.get(id) ?? 0) - n);
+            togli -= n;
+          }
+        }
+      }
+    }
+  }
+  return { copie, via: totale() };
+}
+
+/** i versi girati a mano che valgono ancora: stessa riga, stesse misure, stessa copia */
+function versiRimasti(
+  m: MaterialeNesting,
+  pezzi: PezzoNesting[]
+): MaterialeNesting['orientamenti'] {
+  return Object.fromEntries(
+    Object.entries(m.orientamenti).filter(([chiave]) => {
+      const taglio = chiave.lastIndexOf('#');
+      const prima = m.pezzi.find((p) => p.id === chiave.slice(0, taglio));
+      const dopo = pezzi.find((p) => p.id === chiave.slice(0, taglio));
+      return (
+        !!prima &&
+        !!dopo &&
+        prima.larghezza === dopo.larghezza &&
+        prima.altezza === dopo.altezza &&
+        Number(chiave.slice(taglio + 1)) < copieDi(dopo)
+      );
+    })
+  );
+}
+
 /**
  * Rifà le essenze dei kit secondo porte, etichette e scelte. Se non cambia
  * niente restituisce lo stesso documento (per identità).
@@ -157,6 +279,11 @@ export function essenzeKit(porte: PorteNesting | undefined): string[] {
  * Un'essenza per materiale: le porte in kit di un materiale del preset vanno
  * in «Porte (kit) · Solare», col supporto di quel materiale; quelle senza
  * materiale nell'essenza di sempre, «Porte (kit)».
+ *
+ * QUELLO CHE È USCITO DAL KIT NON SI RIFÀ. Una riga portata su un altro rotolo
+ * resta lì, con le misure e il numero della sua porta, e nel kit ne restano di
+ * meno; cancellandola, i pezzi tornano nel kit. Le righe aggiunte a mano
+ * nell'essenza del kit restano dove sono.
  */
 export function sincronizzaKit(
   doc: DocumentoNesting,
@@ -166,56 +293,131 @@ export function sincronizzaKit(
 ): DocumentoNesting {
   const sez = doc.porte;
   if (!sez) return doc;
+  const essenzaDi = (k: string) => (k ? sez.kitPerMateriale?.[k] : sez.materialeKit);
+
   // il materiale di un pezzo, se c'è ancora nel preset ('' = nessuno): con
   // i colori diversi i pezzi di una porta vanno in essenze diverse
   const chiaveDi = (p: Porta, r: Porta['righe'][number]) => materialeRiga(p, r, preset);
-  const essenzaDi = (k: string) => (k ? sez.kitPerMateriale?.[k] : sez.materialeKit);
-  const chiavi = new Set<string>(['', ...Object.keys(sez.kitPerMateriale ?? {})]);
-  for (const p of porte) if (modoPorta(sez, p.id) === 'kit') for (const r of p.righe) chiavi.add(chiaveDi(p, r));
+  const materialeDi = new Map<string, string>();
+  for (const p of porte) p.righe.forEach((r, i) => materialeDi.set(`porta-${p.id}-${i}`, chiaveDi(p, r)));
 
-  let materiali = doc.materiali;
+  // i pezzi dei kit come si mettono in un'essenza con quella venatura
+  const calcolati = new Map<Venatura, Map<string, Omit<PezzoNesting, 'tinta'>>>();
+  const pezziIn = (v: Venatura) => {
+    const gia = calcolati.get(v);
+    if (gia) return gia;
+    const nuovi = new Map(pezziKit(porte, conto, sez, v).map((p) => [p.id, p]));
+    calcolati.set(v, nuovi);
+    return nuovi;
+  };
+  const interi = pezziIn('nessuna');
+
+  /** il pezzo di cui parla una riga uscita dal kit, se c'è ancora e vale ancora */
+  const pezzoDi = (m: MaterialeNesting, l: LegameKit): string | null => {
+    const stessi = [...interi.values()].filter(
+      (p) => suaPorta(p.id) === suaPorta(l.id) && siglaCorta(p.nome) === l.sigla
+    );
+    const p = stessi.find((x) => x.id === l.id) ?? stessi[0];
+    if (!p || materialeDi.get(p.id) !== l.materiale) return null;
+    // la porta è cambiata: i teli di prima non fanno più il pezzo
+    if (l.telo) return uguali(l.telo.intero, daPiccola(p.larghezza, p.altezza)) ? p.id : null;
+    // riportata nel suo kit: la riprende lui
+    return essenzaDi(l.materiale) === m.id ? null : p.id;
+  };
+
+  const uscite = new Map<string, PezzoNesting[]>();
+  for (const m of doc.materiali) {
+    for (const riga of m.pezzi) {
+      const id = riga.kit && pezzoDi(m, riga.kit);
+      if (id) uscite.set(id, [...(uscite.get(id) ?? []), riga]);
+    }
+  }
+  const copie = new Map<string, number>();
+  const via = new Map<string, number>();
+  for (const [id, righe] of uscite) {
+    const d = distribuisci(righe, interi.get(id)!.quantita);
+    d.copie.forEach((n, riga) => copie.set(riga, n));
+    via.set(id, d.via);
+  }
+
+  /** la riga com'è adesso la sua porta; niente se la porta non c'è più */
+  const aggiornata = (m: MaterialeNesting, riga: PezzoNesting): PezzoNesting | null => {
+    if (!riga.kit) return riga;
+    const id = pezzoDi(m, riga.kit);
+    const quantita = copie.get(riga.id) ?? 0;
+    if (!id || quantita <= 0) return null;
+    const p = pezziIn(m.venatura).get(id)!;
+    const dopo: PezzoNesting = {
+      ...riga,
+      ...(riga.kit.telo ? {} : { nome: p.nome, larghezza: p.larghezza, altezza: p.altezza }),
+      quantita,
+      kit: { ...riga.kit, id, su: interi.get(id)!.quantita }
+    };
+    return uguali(riga, dopo) ? riga : dopo;
+  };
+
+  /** quello che resta nel kit di un materiale */
+  const restano = (k: string, venatura: Venatura, prima: PezzoNesting[]): PezzoNesting[] => {
+    const tinte = new Map(prima.map((p) => [p.id, p.tinta]));
+    return [...pezziIn(venatura).values()]
+      .filter((p) => materialeDi.get(p.id) === k)
+      .map((p, i) => ({
+        ...p,
+        quantita: p.quantita - (via.get(p.id) ?? 0),
+        tinta: tinte.get(p.id) ?? prossimaTinta(i)
+      }))
+      .filter((p) => p.quantita > 0);
+  };
+
+  const kitDi = new Map<string, string>();
+  if (sez.materialeKit) kitDi.set(sez.materialeKit, '');
+  for (const [k, id] of Object.entries(sez.kitPerMateriale ?? {})) kitDi.set(id, k);
+
   let cambiato = false;
+  let materiali = doc.materiali.map((m) => {
+    const k = kitDi.get(m.id);
+    const tenute = m.pezzi
+      .filter((p) => k === undefined || !eRigaKit(p))
+      .map((p) => aggiornata(m, p))
+      .filter((p): p is PezzoNesting => p !== null);
+    const pezzi = k === undefined ? tenute : [...restano(k, m.venatura, m.pezzi), ...tenute];
+    if (uguali(m.pezzi, pezzi)) return m;
+    cambiato = true;
+    return { ...m, pezzi, orientamenti: versiRimasti(m, pezzi) };
+  });
+
   let materialeKit = sez.materialeKit;
   const kitPerMateriale: Record<string, string> = { ...(sez.kitPerMateriale ?? {}) };
-
-  for (const k of chiavi) {
-    const idEsistente = essenzaDi(k);
-    const esistente = idEsistente ? materiali.find((m) => m.id === idEsistente) : undefined;
-    const nuovi = pezziKit(
-      porte,
-      conto,
-      sez,
-      esistente?.venatura ?? supportoDelMateriale(preset, k || undefined)?.venatura ?? 'nessuna',
-      (p, r) => chiaveDi(p, r) === k
-    );
-    if (nuovi.length === 0) {
-      if (!idEsistente) continue;
-      materiali = materiali.filter((m) => m.id !== idEsistente);
-      if (k) delete kitPerMateriale[k];
-      else materialeKit = undefined;
-      cambiato = true;
+  const lega = (k: string, id: string | undefined) => {
+    if (!k) materialeKit = id;
+    else if (id) kitPerMateriale[k] = id;
+    else delete kitPerMateriale[k];
+    cambiato = true;
+  };
+  const conPezzi = new Set([...interi.keys()].map((id) => materialeDi.get(id) ?? ''));
+  for (const k of new Set(['', ...Object.keys(kitPerMateriale), ...conPezzi])) {
+    const id = essenzaDi(k);
+    const esistente = id ? materiali.find((m) => m.id === id) : undefined;
+    if (esistente && esistente.pezzi.length > 0) {
+      // restano solo righe scritte a mano: è un'essenza come le altre
+      if (!conPezzi.has(k)) lega(k, undefined);
       continue;
     }
-    const tinte = new Map((esistente?.pezzi ?? []).map((p) => [p.id, p.tinta]));
-    const pezzi: PezzoNesting[] = nuovi.map((p, i) => ({ ...p, tinta: tinte.get(p.id) ?? prossimaTinta(i) }));
-    const versiLiberi = Object.keys(esistente?.orientamenti ?? {}).length === 0;
-    if (esistente && versiLiberi && JSON.stringify(esistente.pezzi) === JSON.stringify(pezzi)) continue;
+    if (esistente) materiali = materiali.filter((m) => m.id !== id);
+    if (id) lega(k, undefined);
 
-    const nomeMat = k ? materialeDelPreset(preset, k)?.nome : undefined;
     const supporto = k ? supportoDelMateriale(preset, k) : undefined;
-    const base: MaterialeNesting = esistente ?? {
+    const pezzi = restano(k, supporto?.venatura ?? 'nessuna', []);
+    if (pezzi.length === 0) continue;
+    const nomeMat = k ? materialeDelPreset(preset, k)?.nome : undefined;
+    const nuova: MaterialeNesting = {
       ...materialeNuovo(nuovoId(), nomeMat ? `${NOME_MATERIALE_KIT} · ${nomeMat}` : NOME_MATERIALE_KIT, supporto),
       // i kit si tagliano da bobina, se il materiale non dice altro
-      modo: supporto?.modo ?? 'bobina'
+      modo: supporto?.modo ?? 'bobina',
+      pezzi
     };
-    // il verso dei pezzi lo decide la venatura: niente versi girati a mano
-    const aggiornato: MaterialeNesting = { ...base, pezzi, orientamenti: {} };
-    materiali = esistente
-      ? materiali.map((m) => (m.id === esistente.id ? aggiornato : m))
-      : [...materiali, aggiornato];
-    if (k) kitPerMateriale[k] = aggiornato.id;
-    else materialeKit = aggiornato.id;
-    cambiato = true;
+    materiali = [...materiali, nuova];
+    lega(k, nuova.id);
   }
   if (!cambiato) return doc;
 

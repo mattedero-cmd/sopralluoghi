@@ -9,12 +9,12 @@
  */
 
 import type { ModoSupporto, PresetProgetto, Venatura } from '../db/types';
-import type { OpzioniRicerca, ParametriNesting, PezzoNesting } from '../geometry/nesting';
+import type { LegameKit, OpzioniRicerca, ParametriNesting, PezzoNesting } from '../geometry/nesting';
 import { FORME, type FormaPezzo } from '../geometry/sagome';
 import { BLOCCO_MANEGGEVOLE } from '../geometry/segmenti';
 import { nuovoId } from './id';
 import { prossimaTinta } from './tinte';
-import { normalizzaPorte, type PorteNesting } from './portePiano';
+import { legameKit, normalizzaPorte, type PorteNesting } from './portePiano';
 import type { PezzoDaMisura } from '../geometry/pezziDaSopralluogo';
 import { materialiDelPreset, supportoDelMateriale } from './preset';
 
@@ -201,15 +201,20 @@ export function trasferisciPezzi(doc: DocumentoNesting, t: Trasferimento): Docum
   // passando da un materiale senza venatura a uno venato il verso comincia a
   // contare: i pezzi arrivano bloccati come li avrebbe messi `cambioVenatura`
   const siBlocca = arrivo.venatura !== 'nessuna' && origine.venatura === 'nessuna';
-  const arrivati = daPortare.map((p, i) => ({
-    ...p,
-    // identità nuova: nell'essenza di arrivo il pezzo è un'altra riga, e i
-    // versi imposti a mano nell'anteprima di partenza non lo seguono
-    id: nuovoId(),
-    quantita: quante(p),
-    ruotabile: siBlocca ? false : p.ruotabile,
-    tinta: prossimaTinta(arrivo.pezzi.length + i)
-  }));
+  const arrivati = daPortare.map(({ kit: _kit, ...p }, i): PezzoNesting => {
+    // il pezzo di una porta resta legato alla porta; la copia no, è un di più
+    const legame = t.copia ? undefined : legameKit(doc, origine.id, daPortare[i]);
+    return {
+      ...p,
+      // identità nuova: nell'essenza di arrivo il pezzo è un'altra riga, e i
+      // versi imposti a mano nell'anteprima di partenza non lo seguono
+      id: nuovoId(),
+      quantita: quante(p),
+      ruotabile: siBlocca ? false : p.ruotabile,
+      tinta: prossimaTinta(arrivo.pezzi.length + i),
+      ...(legame ? { kit: legame } : {})
+    };
+  });
 
   /** i pezzi che alla partenza cambiano: spariscono o restano in meno */
   const partiti = new Set(daPortare.map((p) => p.id));
@@ -389,7 +394,34 @@ function normalizzaPezzo(g: Record<string, unknown>, indice: number): PezzoNesti
     forma: forma === 'rett' ? undefined : forma,
     quantita: Math.max(0, Math.round(numero(g.quantita, 1))),
     ruotabile: g.ruotabile !== false,
-    tinta: numero(g.tinta, 0)
+    tinta: numero(g.tinta, 0),
+    ...legameSalvato(g.kit)
+  };
+}
+
+/** il legame con la porta, se c'è ed è intero: senza, i pezzi si conterebbero due volte */
+function legameSalvato(g: unknown): { kit?: LegameKit } {
+  if (!g || typeof g !== 'object') return {};
+  const l = g as Record<string, unknown>;
+  if (typeof l.id !== 'string' || typeof l.sigla !== 'string') return {};
+  const t = l.telo as Record<string, unknown> | undefined;
+  const intero = t && Array.isArray(t.intero) ? t.intero : null;
+  return {
+    kit: {
+      id: l.id,
+      sigla: l.sigla,
+      materiale: typeof l.materiale === 'string' ? l.materiale : '',
+      su: numero(l.su, 0),
+      ...(t && typeof t.gruppo === 'string' && intero
+        ? {
+            telo: {
+              gruppo: t.gruppo,
+              n: numero(t.n, 0),
+              intero: [numero(intero[0], 0), numero(intero[1], 0)] as [number, number]
+            }
+          }
+        : {})
+    }
   };
 }
 

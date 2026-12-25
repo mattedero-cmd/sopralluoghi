@@ -3087,6 +3087,13 @@ a {
   text-align: center;
 }
 
+/* il nome del pezzo di una porta: lo dice la porta, qui si legge */
+.nest-riga input[type='text'][readonly] {
+  background: transparent;
+  border-color: transparent;
+  font-weight: 600;
+}
+
 /* su telefono la riga va su due linee: nome sopra, misure sotto. Su una sola
    linea un valore a 4 cifre (es. 1160) resterebbe tagliato. */
 @media (max-width: 620px) {

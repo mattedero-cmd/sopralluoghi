@@ -23,6 +23,30 @@ import type { FormaPezzo, PuntoSagoma } from './sagome';
  */
 
 /** pezzo da tagliare, come lo inserisce l'utente */
+/**
+ * IL FILO CHE LEGA UNA RIGA ALLA SUA PORTA.
+ *
+ * I pezzi delle porte in kit stanno in un'essenza che si rifà da sola. Quando
+ * se ne porta qualcuno su un altro rotolo, o lo si divide in teli, la riga
+ * nuova si ricorda da dove viene: è così che il kit sa quanti gliene restano,
+ * invece di rifarli tutti e contarli due volte.
+ */
+export interface LegameKit {
+  /** la riga del kit da cui viene */
+  id: string;
+  /** la sigla del pezzo senza la porta: se la porta cambia, si ritrova per questa */
+  sigla: string;
+  /** il materiale del preset con cui è partita ('' = nessuno) */
+  materiale: string;
+  /** quante porte c'erano quando è stata portata via */
+  su: number;
+  /**
+   * Un telo del pezzo diviso. I teli dello stesso gruppo valgono UN pezzo, e
+   * valgono finché il pezzo intero ha le misure di quando lo si è diviso.
+   */
+  telo?: { gruppo: string; n: number; intero: [number, number] };
+}
+
 export interface PezzoNesting {
   id: string;
   nome: string;
@@ -50,6 +74,8 @@ export interface PezzoNesting {
   ruotabile: boolean;
   /** tinta per il disegno (0..359) */
   tinta: number;
+  /** viene dal kit di una porta (vedi utils/portePiano) */
+  kit?: LegameKit;
 }
 
 /**
