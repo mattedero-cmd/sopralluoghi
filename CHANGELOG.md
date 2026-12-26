@@ -10,6 +10,48 @@ in cui la copia in cache è stata generata.
 > hash dei file nel precache: basta pubblicare una build nuova e il pulsante
 > «Aggiorna all'ultima versione» fa il resto.
 
+## 1.111.0 — Caccia ai bug: misure di taglio, salvataggi, porte, uso senza rete
+
+- **Sincronizzazione.** «Sincronizza adesso» non riscrive più le correzioni con una copia
+  vecchia, non fa tornare le cose cancellate e non rovina più le foto dei dettagli. I volti
+  oscurati lo restano anche nella copia sul cloud. Collegare un telefono nuovo non svuota più
+  dati professionali, regime fiscale e piè di pagina dei PDF sugli altri; dopo «Ripristina da
+  file» la prima lettera scritta non cancella più le impostazioni ripristinate.
+- **Misure di taglio.** Sotto falda, fuori squadro, trapezi a piombo, quote oblique, teli più
+  larghi del rotolo e metri coi millimetri: il pezzo copre sempre il vetro. Un lato senza misura
+  o scritto a zero si segna con «≈» invece di uscire come se fosse misurato. **I piani di taglio
+  e le divisioni in teli già salvati per finestre storte vanno rifatti.**
+- **Misure nell'editor.** «Usa come scala» non tocca più le misure prese col metro e «Annulla»
+  annulla anche la scala; le misure prese dalla foto si aggiornano ricalibrando, quelle scritte
+  a mano no; cambiare raggio e diametro non dimezza il pezzo; «62,5» scritto sulla foto non
+  diventa più 625; «Salva» nella scheda della parete non arrotonda più 0,85 × 2,13 m a 0,9 × 2,1.
+- **Dita.** Zoom e secondo dito non fanno più perdere i punti di una forma a metà, e «Annulla»
+  con una forma a metà non cancella quella finita prima.
+- **Piano di taglio e preventivo.** Le modifiche restano anche uscendo subito; un piano già
+  modificato non viene più riscritto aprendo «Nesting»; le porte in kit non si contano due
+  volte; svuotare la lista e il cestino chiedono conferma; uno zero di troppo non ferma più la
+  pagina; i totali del preventivo tornano al centesimo e uno sconto tolto resta tolto.
+- **Rilievo porta.** La guida non si blocca più a metà e non salta domande; la battuta con
+  imbotte o doppia battuta si chiede davvero, e le strisce escono giuste; «Duplica» dentro la
+  scheda di una porta salvata ne crea una nuova invece di riscrivere quella di partenza; foto,
+  scorte e ultime modifiche restano anche chiudendo subito; nelle porte a due ante i numeri
+  della distinta sono quelli dei disegni di montaggio.
+- **Progetti, preset e materiali.** Togliere e rimettere un materiale non lascia più forme
+  orfane; oblò e unità di misura prendono l'abbondanza giusta; spostando foto e sezioni in un
+  altro progetto vanno con loro materiali, porte e misure ripetute; duplicare un progetto tiene
+  le foto in ordine; un doppio tocco non crea più due progetti, due porte o due piante.
+- **Senza rete.** Il rilievo porta e l'anteprima dei PDF si aprono anche senza rete;
+  «Aggiorna» senza rete non lascia più il telefono senza app, e una versione nuova non ricarica
+  più la pagina mentre si lavora: aspetta che l'app si chiuda, o il pulsante nelle Impostazioni.
+- **Tante foto.** L'app non carica più tutte le immagini insieme: aprire l'archivio, un progetto,
+  l'editor o il piano di taglio, fare un backup e ripristinarlo usano da tre a sei volte meno
+  memoria.
+- **Panoramica.** «Ancora» dopo «Fine» riaccende la fotocamera, i bordi non vengono più neri, il
+  consiglio di rifare uno scatto funziona e «Annulla» chiede prima di buttare gli scatti.
+- **PDF e finestre.** Se un PDF non riesce lo si dice e si può riprovare; se ci mette tanto, alla
+  fine c'è un pulsante per condividerlo. Un tocco fuori da una finestra non butta più quello che
+  si è scritto. Una pagina con un dato rovinato lo dice, invece di lasciare lo schermo nero.
+
 ## 1.110.0 — L'esposizione misurata con la bussola del telefono
 
 - Nel menu della bussola 🧭 di ogni foto c'è «Misura con la bussola del telefono»: si tiene il
