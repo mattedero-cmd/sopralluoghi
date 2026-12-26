@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
-import type { Annotazione, Foto, Preventivo, StatoPreventivo, VocePreventivo } from '../db/types';
+import type { Annotazione, Preventivo, StatoPreventivo, VocePreventivo } from '../db/types';
 import { segmentiPoligono, segmentoELato } from '../db/types';
 import { areaReale, perimetroReale } from '../geometry/calibrazione';
 import { nomeFormaPoligono } from '../geometry/primitive';
@@ -15,6 +15,7 @@ import {
   type NumeroForma
 } from '../geometry/nomenclatura';
 import { aggiornaPreventivo, eliminaPreventivo } from '../db/repository';
+import { fotoLeggere, type FotoLeggera } from '../db/fotoLeggere';
 import { calcolaTotali, nomeRegime } from '../fiscale/calcolo';
 import type { RegimeFiscale } from '../db/types';
 import { nuovoId } from '../utils/id';
@@ -127,12 +128,10 @@ export function PreventivoPage({ id }: { id: string }) {
 
   const importaMisure = async () => {
     if (!preventivo.progettoId) return;
-    const fotoList = (
-      await db.foto.where('progettoId').equals(preventivo.progettoId).toArray()
-    ).sort((a, b) => a.ordine - b.ordine);
+    const fotoList = (await fotoLeggere(preventivo.progettoId)).sort((a, b) => a.ordine - b.ordine);
 
     // carica tutte le annotazioni del progetto con la loro foto
-    const voci: { a: Annotazione; foto: Foto; nomeFoto: string }[] = [];
+    const voci: { a: Annotazione; foto: FotoLeggera; nomeFoto: string }[] = [];
     for (const [i, f] of fotoList.entries()) {
       const annotazioni = (await db.annotazioni.where('fotoId').equals(f.id).toArray()).sort(
         (x, y) => x.zIndex - y.zIndex

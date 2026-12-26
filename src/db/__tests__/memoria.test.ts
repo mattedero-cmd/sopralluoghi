@@ -171,6 +171,48 @@ describe('il backup, una foto alla volta', () => {
   });
 });
 
+describe('copie e traslochi, una foto alla volta', () => {
+  /** quante volte si sono lette in un colpo solo le foto di un progetto */
+  const lettureIntere = () => {
+    const raccolta = Object.getPrototypeOf(db.foto.toCollection());
+    const vero = raccolta.toArray;
+    let n = 0;
+    vi.spyOn(raccolta, 'toArray').mockImplementation(function (this: { _ctx: { table: { name: string } } }, ...a: unknown[]) {
+      if (this._ctx.table.name === 'foto') n++;
+      return vero.apply(this, a);
+    });
+    return () => n;
+  };
+
+  it('duplicare un progetto o una sezione, e spostarla, non carica tutte le immagini', async () => {
+    const { p, f } = await casa();
+    const altra = await R.creaProgetto({ nome: 'Altra', cliente: '', luogo: '' }, null);
+    const terza = await R.creaProgetto({ nome: 'Terza', cliente: '', luogo: '' }, null);
+    const s = await R.creaSezione(p.id, 'Piano 1');
+    await R.assegnaFotoSezione(f[0].id, s.id);
+    await R.assegnaFotoSezione(f[1].id, s.id);
+    // un dettaglio la cui foto principale resta di qua
+    await db.foto.update(f[0].id, { dettaglioDi: { fotoId: f[2].id, etichettaId: 'e' } as Foto['dettaglioDi'] });
+    const letture = lettureIntere();
+
+    const copia = await R.duplicaProgetto(p.id);
+    await R.duplicaSezioneInProgetto(p.id, s.id, altra.id);
+    const esito = await R.spostaSezioneInProgetto(p.id, s.id, terza.id);
+    expect(letture()).toBe(0);
+    vi.restoreAllMocks();
+
+    const immagini = async (id: string) =>
+      (await db.foto.where('progettoId').equals(id).sortBy('ordine')).map((x) => `${testo(x.origine)}/${testo(x.miniatura)}`);
+    expect(await immagini(copia.id)).toEqual(['PIXEL bagno/mini', 'PIXEL cucina/mini', 'PIXEL sala/mini']);
+    expect(await immagini(altra.id)).toEqual(['PIXEL bagno/mini', 'PIXEL cucina/mini']);
+    expect(await immagini(terza.id)).toEqual(['PIXEL bagno/mini', 'PIXEL cucina/mini']);
+    expect(await immagini(p.id)).toEqual(['PIXEL sala/mini']);
+    // il legame col dettaglio rimasto indietro si scioglie, e si dice
+    expect(esito.legamiSciolti).toBe(1);
+    expect('dettaglioDi' in (await db.foto.get(f[0].id))!).toBe(false);
+  });
+});
+
 describe('cartelle che non ci sono più', () => {
   it('eliminare quella interna di due finite una dentro l’altra non porta via l’altra', async () => {
     const a = await R.creaCartella('A', null);

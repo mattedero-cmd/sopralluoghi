@@ -32,7 +32,7 @@ import { dividiFamiglie, famiglieCopiate } from '../utils/famiglie';
 import { eCopiaEtichetta, famigliaDi } from '../geometry/nomenclatura';
 import { segnaEliminati } from './eliminati';
 import { completaImpostazioni, stesseImpostazioni } from './impostazioni';
-import { fotoLeggere } from './fotoLeggere';
+import { fotoLeggere, type FotoLeggera } from './fotoLeggere';
 import { blobMiniatura, blobOrigine } from '../utils/image';
 import { inizioSalvataggio, fineSalvataggio } from '../state/saveStatus';
 import { mostraToast } from '../state/toast';
@@ -341,11 +341,14 @@ export async function eliminaProgetto(id: ID): Promise<void> {
  *
  * Qui gli id si rifanno tutti e i riferimenti si riscrivono: quelli interni
  * al gruppo seguono le copie, quelli che escono dal gruppo si sciolgono.
+ *
+ * Le immagini si leggono UNA ALLA VOLTA, mentre si copiano: con un progetto da
+ * duecento foto, tenerle tutte insieme faceva chiudere l'app a metà copia.
  */
 async function copiaFoto(
-  originali: Foto[],
+  originali: FotoLeggera[],
   aProgettoId: ID,
-  sezioneDi: (f: Foto) => ID | undefined,
+  sezioneDi: (f: FotoLeggera) => ID | undefined,
   daOrdine: number,
   /** dove è finita una porta copiata insieme alle foto (assente: stessa porta) */
   portaDi?: (vecchio: ID) => ID | undefined,
@@ -366,8 +369,10 @@ async function copiaFoto(
   let legamiSciolti = 0;
   for (const f of originali) {
     const id = nuoveFoto.get(f.id) as ID;
+    const intera = await db.foto.get(f.id);
+    if (!intera) continue;
     const copia: Foto = {
-      ...f,
+      ...intera,
       id,
       progettoId: aProgettoId,
       sezioneId: sezioneDi(f),
@@ -481,7 +486,9 @@ export async function duplicaProgetto(id: ID, nuovoNome?: string): Promise<Proge
         modificatoIl: ora()
       };
       await db.progetti.add(copia);
-      const fotoOrig = await db.foto.where('progettoId').equals(id).toArray();
+      // in fila com'erano: l'archivio le rende in ordine sparso, e la copia
+      // nasceva con le foto mescolate e i codici (A1, B1…) scambiati
+      const fotoOrig = (await fotoLeggere(id)).sort((a, b) => a.ordine - b.ordine);
       // le porte rilevate si copiano anche loro: modificare una porta della
       // copia non deve cambiare quella del progetto di partenza
       const porte = await db.porte.where('progettoId').equals(id).toArray();
@@ -567,28 +574,20 @@ async function sezioneGemella(aProgettoId: ID, modello: Sezione | null): Promise
  * nei due sensi: chi parte lascia il legame verso chi resta, chi resta lo
  * lascia verso chi parte.
  */
-async function sciogliLegamiTrasloco(mosse: Foto[], daProgettoId: ID): Promise<number> {
+async function sciogliLegamiTrasloco(mosse: FotoLeggera[], daProgettoId: ID): Promise<number> {
   const parte = new Set(mosse.map((f) => f.id));
   let sciolti = 0;
-  const scollega = async (f: Foto, verso: (id: ID) => boolean) => {
-    const copia = { ...f };
-    let tocco = false;
-    if (copia.dettaglioDi && verso(copia.dettaglioDi.fotoId)) {
-      delete copia.dettaglioDi;
-      tocco = true;
-    }
-    if (copia.piantaDi !== undefined && verso(copia.piantaDi)) {
-      delete copia.piantaDi;
-      tocco = true;
-    }
-    if (!tocco) return;
-    // `put` e non `update`: togliere un campo è l'unica cosa che l'update
-    // non fa in modo ovvio, e qui il campo deve proprio sparire
-    await db.foto.put({ ...copia, modificataIl: ora() });
+  const scollega = async (f: FotoLeggera, verso: (id: ID) => boolean) => {
+    const via: Partial<Foto> = {};
+    if (f.dettaglioDi && verso(f.dettaglioDi.fotoId)) via.dettaglioDi = undefined;
+    if (f.piantaDi !== undefined && verso(f.piantaDi)) via.piantaDi = undefined;
+    if (!Object.keys(via).length) return;
+    // con `undefined` l'update toglie proprio il campo, senza rileggere i pixel
+    await db.foto.update(f.id, { ...via, modificataIl: ora() });
     sciolti++;
   };
   for (const f of mosse) await scollega(f, (id) => !parte.has(id));
-  const rimaste = await db.foto.where('progettoId').equals(daProgettoId).toArray();
+  const rimaste = await fotoLeggere(daProgettoId);
   for (const r of rimaste) {
     if (parte.has(r.id)) continue;
     await scollega(r, (id) => parte.has(id));
@@ -671,7 +670,7 @@ async function foglioDellaPorta(portaId: ID, progettoId: ID): Promise<Foto | und
  * - i materiali si ritrovano per nome.
  */
 async function traslocaContenuto(
-  mosse: Foto[],
+  mosse: FotoLeggera[],
   da: Progetto,
   a: Progetto
 ): Promise<Pick<EsitoTrasloco, 'porte' | 'materialiMancanti'>> {
@@ -765,10 +764,10 @@ async function traslocaContenuto(
 }
 
 /** le foto di una sezione; con `null` quelle che stanno fuori da ogni sezione */
-async function fotoDellaSezione(progettoId: ID, sezioneId: ID | null): Promise<Foto[]> {
+async function fotoDellaSezione(progettoId: ID, sezioneId: ID | null): Promise<FotoLeggera[]> {
   const p = await db.progetti.get(progettoId);
   const valide = new Set((p?.sezioni ?? []).map((s) => s.id));
-  const tutte = await db.foto.where('progettoId').equals(progettoId).toArray();
+  const tutte = await fotoLeggere(progettoId);
   const ordinate = tutte.sort((a, b) => a.ordine - b.ordine);
   if (sezioneId !== null) return ordinate.filter((f) => f.sezioneId === sezioneId);
   // «senza sezione» è il gruppo che si vede in pagina: le piante stanno in un

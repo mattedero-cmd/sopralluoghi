@@ -141,9 +141,8 @@ export async function costruisciInvio(progettoId: string): Promise<InvioMedis> {
   const { db } = await import('../db/db');
   const progetto = await db.progetti.get(progettoId);
   if (!progetto) throw new Error('Sopralluogo non trovato.');
-  const foto = (await db.foto.where('progettoId').equals(progettoId).toArray()).sort(
-    (a, b) => a.ordine - b.ordine
-  );
+  const { fotoLeggere } = await import('../db/fotoLeggere');
+  const foto = (await fotoLeggere(progettoId)).sort((a, b) => a.ordine - b.ordine);
   const ann = await db.annotazioni
     .where('fotoId')
     .anyOf(foto.map((f) => f.id))
