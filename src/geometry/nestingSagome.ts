@@ -74,7 +74,11 @@ export function calcolaNestingAuto(
   pezzi: PezzoNesting[],
   opzioni?: OpzioniRicerca
 ): EsitoNesting {
-  if (!haSagome(pezzi)) return calcolaNestingMigliore(par, pezzi, opzioni);
+  if (!haSagome(pezzi)) {
+    const { pezzi: lista, oltre } = entroIlTetto(pezzi, MASSIME_COPIE_RETT);
+    const piano = calcolaNestingMigliore(par, lista, opzioni);
+    return oltre ? { ...piano, oltreLimite: oltre, tetto: MASSIME_COPIE_RETT } : piano;
+  }
   const e = calcolaNestingSagome(par, pezzi);
   if (!lastreRotte(e, par)) return e;
   // IL PIANO NON REGGE: SI RIPIEGA SUGLI INGOMBRI.
@@ -86,8 +90,41 @@ export function calcolaNestingAuto(
   // cui il motore a sagome esiste — ma un piano tagliabile lo dà sempre.
   //
   // Meglio un piano più largo che un piano che non si può tagliare.
-  const ripiego = calcolaNestingMigliore(par, pezzi.map(aIngombro), opzioni);
-  return { ...ripiego, ripiego: 'ingombri' };
+  const { pezzi: lista, oltre } = entroIlTetto(pezzi.map(aIngombro), MASSIME_COPIE_RETT);
+  const ripiego = calcolaNestingMigliore(par, lista, opzioni);
+  return {
+    ...ripiego,
+    ripiego: 'ingombri',
+    ...(oltre ? { oltreLimite: oltre, tetto: MASSIME_COPIE_RETT } : {})
+  };
+}
+
+/**
+ * LA LISTA ENTRO IL TETTO DI CALCOLO.
+ *
+ * Una misura scritta per sbaglio nel campo della quantità — 597720 copie — si
+ * provava a piazzarla tutta, a ogni tasto battuto: la pagina restava ferma per
+ * minuti e il telefono chiudeva l'app. Oltre il tetto restano i pezzi più
+ * grandi, che sono i primi a cercare posto, e quante copie mancano si dice.
+ */
+function entroIlTetto(pezzi: PezzoNesting[], tetto: number): { pezzi: PezzoNesting[]; oltre: number } {
+  const copie = (p: PezzoNesting) => Math.max(0, Math.round(p.quantita) || 0);
+  const totale = pezzi.reduce((n, p) => n + copie(p), 0);
+  if (totale <= tetto) return { pezzi, oltre: 0 };
+  const grande = (p: PezzoNesting) => {
+    const ing = ingombroForma(p);
+    return { lato: Math.max(ing.larghezza, ing.altezza), area: ing.larghezza * ing.altezza };
+  };
+  const perGrandezza = pezzi
+    .map((p, i) => ({ i, q: copie(p), ...grande(p) }))
+    .sort((a, b) => b.lato - a.lato || b.area - a.area);
+  const tenute = new Array<number>(pezzi.length).fill(0);
+  let posto = tetto;
+  for (const { i, q } of perGrandezza) {
+    tenute[i] = Math.min(q, posto);
+    posto -= tenute[i];
+  }
+  return { pezzi: pezzi.map((p, i) => ({ ...p, quantita: tenute[i] })), oltre: totale - tetto };
 }
 
 /** il pezzo ridotto al suo rettangolo d'ingombro, forma dimenticata */
@@ -125,6 +162,8 @@ function lastreRotte(e: EsitoNesting, par: ParametriNesting): boolean {
 
 /** oltre questo numero di copie il calcolo si tronca, e lo si dice */
 const MASSIME_COPIE = 600;
+/** coi soli rettangoli il conto è più leggero, e il tetto più alto */
+const MASSIME_COPIE_RETT = 2000;
 
 export interface EsitoSagome extends EsitoNesting {
   /** copie escluse perché il pezzo non ha le misure che la sua forma richiede */
@@ -321,23 +360,45 @@ export function calcolaNestingSagome(
   const utileA = par.lastra.altezza - 2 * margine;
   const esito: EsitoSagome = { lastre: [], scartati: [], incompleti: 0, oltreLimite: 0, cella: 0 };
 
-  // le copie, con l'identità stabile `idPezzo#indice` (come l'altro motore:
-  // gli avvisi per riga e gli scarti la usano per risalire al pezzo)
-  const istanze: Istanza[] = [];
+  // PIÙ LUNGO DELLA DIAGONALE: non ci sta in nessun verso, e si dice subito.
+  // Lasciandolo al calcolo lo si disegnava tutto sulla griglia, a ogni giro e
+  // a ogni verso: bastava uno zero di troppo su un trapezio — centoventi metri
+  // invece di dodici — e la pagina restava ferma, a ogni tasto battuto.
+  const diagonale = utileL > 0 && utileA > 0 ? Math.hypot(utileL, utileA) + 1 : -1;
+  const possibili: PezzoNesting[] = [];
+  const impossibili: PezzoNesting[] = [];
   for (const p of pezzi) {
-    const q = Math.max(0, Math.round(p.quantita) || 0);
     if (!misureComplete(p)) {
       // misure che non bastano per la forma: fuori dal calcolo, MAI in silenzio
-      esito.incompleti += q;
+      esito.incompleti += Math.max(0, Math.round(p.quantita) || 0);
       continue;
     }
     const ing = ingombroForma(p);
-    for (let i = 0; i < q; i++) {
-      istanze.push({ chiave: `${p.id}#${i}`, pezzo: p, ingL: ing.larghezza, ingA: ing.altezza });
-    }
+    (Math.max(ing.larghezza, ing.altezza) > diagonale ? impossibili : possibili).push(p);
   }
-  if (utileL <= 0 || utileA <= 0) {
-    esito.scartati = istanze.map((it) => scarto(it));
+  // le copie, con l'identità stabile `idPezzo#indice` (come l'altro motore:
+  // gli avvisi per riga e gli scarti la usano per risalire al pezzo)
+  const copieDi = (lista: PezzoNesting[]): Istanza[] => {
+    const entro = entroIlTetto(lista, MASSIME_COPIE);
+    if (entro.oltre) {
+      esito.oltreLimite += entro.oltre;
+      esito.tetto = MASSIME_COPIE;
+    }
+    return entro.pezzi.flatMap((p) => {
+      const ing = ingombroForma(p);
+      const q = Math.max(0, Math.round(p.quantita) || 0);
+      return Array.from({ length: q }, (_, i) => ({
+        chiave: `${p.id}#${i}`,
+        pezzo: p,
+        ingL: ing.larghezza,
+        ingA: ing.altezza
+      }));
+    });
+  };
+  const istanze = copieDi(possibili);
+  const fuori = copieDi(impossibili).map((it) => scarto(it));
+  if (!istanze.length) {
+    esito.scartati = fuori;
     return esito;
   }
 
@@ -378,11 +439,7 @@ export function calcolaNestingSagome(
   const perArea = (a: Istanza, b: Istanza) =>
     (b.ingL + 2 * pad) * (b.ingA + 2 * pad) - (a.ingL + 2 * pad) * (a.ingA + 2 * pad);
   istanze.sort((a, b) => Math.max(b.ingL, b.ingA) - Math.max(a.ingL, a.ingA) || perArea(a, b));
-  let daProvare = istanze;
-  if (daProvare.length > MASSIME_COPIE) {
-    esito.oltreLimite = daProvare.length - MASSIME_COPIE;
-    daProvare = daProvare.slice(0, MASSIME_COPIE);
-  }
+  const daProvare = istanze;
 
   const limiteMassimo = utileA + lama;
   /**
@@ -526,7 +583,7 @@ export function calcolaNestingSagome(
   // quello che ha davanti. Si muovono per INGOMBRO, che è la cosa prudente:
   // se non si toccano i rettangoli non si toccano nemmeno le sagome dentro.
   esito.lastre = accosta(migliore!.lastre, lama, margine);
-  esito.scartati = migliore!.scartati;
+  esito.scartati = [...fuori, ...migliore!.scartati];
   esito.cella = migliore!.cella;
   return esito;
 }

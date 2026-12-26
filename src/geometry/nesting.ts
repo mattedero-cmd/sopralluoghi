@@ -275,6 +275,10 @@ export interface EsitoNesting {
    * una rinuncia, non una scelta.
    */
   ripiego?: 'ingombri';
+  /** copie oltre il tetto di calcolo, non provate */
+  oltreLimite?: number;
+  /** il tetto, quando è stato superato */
+  tetto?: number;
 }
 
 interface Spazio {

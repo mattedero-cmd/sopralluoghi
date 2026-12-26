@@ -664,7 +664,7 @@ export function NestingPage({
   /** quello che il motore a sagome ha dovuto lasciare fuori dal conto */
   const esclusi = useMemo(() => {
     const e = esito as Partial<EsitoSagome>;
-    return { incompleti: e.incompleti ?? 0, oltreLimite: e.oltreLimite ?? 0 };
+    return { incompleti: e.incompleti ?? 0, oltreLimite: e.oltreLimite ?? 0, tetto: e.tetto ?? 0 };
   }, [esito]);
   const riepilogo = useMemo(
     () => riepilogaNesting(parametri, pezziCalcolo, esito),
@@ -1959,7 +1959,7 @@ export function NestingPage({
                 {esclusi.oltreLimite > 0 && (
                   <>
                     {' '}
-                    Oltre {formattaNumero(600)} copie il calcolo si ferma:{' '}
+                    Oltre {formattaNumero(esclusi.tetto)} copie il calcolo si ferma:{' '}
                     {esclusi.oltreLimite} non sono state provate.
                   </>
                 )}
